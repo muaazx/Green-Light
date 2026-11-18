@@ -1,0 +1,36 @@
+import { createServer } from 'node:http';
+import type { loadConfig } from './config.ts';
+import { supabaseReady } from './supabase.ts';
+import { handleWhatsAppWebhook } from './whatsapp/webhook.ts';
+
+export function createApp(
+  config: ReturnType<typeof loadConfig>,
+  transport = fetch,
+  onProbe = (action: string) => console.log(`WhatsApp sandbox tap received: ${action}`),
+) {
+  return createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url ?? '/', 'http://localhost');
+      if (req.method === 'GET' && url.pathname === '/health') {
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ status: 'ok' }));
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/ready') {
+        const ready = config.supabase && await supabaseReady(config.supabase, transport);
+        const supabase = ready ? 'ok' : config.supabase ? 'unavailable' : 'unconfigured';
+        res.writeHead(ready ? 200 : 503, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          .end(JSON.stringify({ supabase }));
+        return;
+      }
+      if (url.pathname === '/webhooks/whatsapp' && config.whatsapp) {
+        await handleWhatsAppWebhook(req, res, url, config.whatsapp, onProbe);
+        return;
+      }
+      res.writeHead(404).end();
+    } catch {
+      console.error('Greenline could not process a request');
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+    }
+  });
+}

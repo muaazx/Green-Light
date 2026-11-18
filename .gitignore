@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+node_modules/
+dist/
+coverage/
+secrets/
+.secrets/
+*.local
+*.pem
+*.key
+*.p12
+*.pfx
+logs/
+*.log

@@ -5,6 +5,13 @@ export interface WhatsAppWebhookConfig {
   ownerId: string;
 }
 
+export interface WhatsAppSendConfig {
+  phoneNumberId: string;
+  ownerId: string;
+  accessToken: string;
+  graphVersion: string;
+}
+
 export function required(env: NodeJS.ProcessEnv, key: string): string {
   const value = env[key]?.trim();
   if (!value) throw new Error(`Missing ${key}`);
@@ -20,6 +27,12 @@ export function whatsappIds(env: NodeJS.ProcessEnv) {
   return { phoneNumberId, ownerId };
 }
 
+export function loadWhatsAppSendConfig(env: NodeJS.ProcessEnv): WhatsAppSendConfig {
+  const graphVersion = env.META_GRAPH_VERSION?.trim() || 'v23.0';
+  if (!/^v\d+\.\d+$/.test(graphVersion)) throw new Error('META_GRAPH_VERSION must look like v23.0');
+  return { ...whatsappIds(env), graphVersion, accessToken: required(env, 'WHATSAPP_ACCESS_TOKEN') };
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   const port = Number(env.PORT ?? 3000);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -27,7 +40,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   }
 
   const url = env.SUPABASE_URL?.trim();
-  const secretKey = env.SUPABASE_SECRET_KEY?.trim();
+  const secretKey = env.SUPABASE_SECRET_KEY?.trim() || env.SUPABASE_SERVICE_ROLE_KEY?.trim();
   if (Boolean(url) !== Boolean(secretKey)) {
     throw new Error('Configure SUPABASE_URL and SUPABASE_SECRET_KEY together');
   }
@@ -38,19 +51,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     throw new Error('SUPABASE_SECRET_KEY must be a Supabase server secret key');
   }
 
-  const hasWhatsApp = [
-    env.META_APP_SECRET, env.META_WEBHOOK_VERIFY_TOKEN,
-    env.WHATSAPP_PHONE_NUMBER_ID, env.WHATSAPP_OWNER_ID,
-  ].some(value => value?.trim());
+  const appSecret = env.META_APP_SECRET?.trim() || env.WHATSAPP_APP_SECRET?.trim();
+  const verifyToken = env.WHATSAPP_VERIFY_TOKEN?.trim() || env.META_WEBHOOK_VERIFY_TOKEN?.trim();
+  const whatsapp = appSecret && verifyToken && env.WHATSAPP_PHONE_NUMBER_ID?.trim() && env.WHATSAPP_OWNER_ID?.trim()
+    ? { appSecret, verifyToken, ...whatsappIds(env) }
+    : undefined;
 
   return {
     host: env.HOST?.trim() || '127.0.0.1',
     port,
     supabase: url && secretKey ? { url, secretKey } : undefined,
-    whatsapp: hasWhatsApp ? {
-      appSecret: required(env, 'META_APP_SECRET'),
-      verifyToken: required(env, 'META_WEBHOOK_VERIFY_TOKEN'),
-      ...whatsappIds(env),
-    } : undefined,
+    whatsapp,
+    whatsappSend: whatsapp && env.WHATSAPP_ACCESS_TOKEN?.trim() ? loadWhatsAppSendConfig(env) : undefined,
   };
 }

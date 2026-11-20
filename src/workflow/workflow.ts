@@ -12,11 +12,11 @@ export interface ReviewCard {
 
 export interface WorkflowProviders {
   // Keep returning a message until ingest resolves successfully. Do not mark it read here.
-  readInbox(): Promise<IncomingEmail[]>;
-  mailboxAddress: string;
-  sendReview(card: ReviewCard, deliveryId: string): Promise<string>;
-  sendReply(message: { threadId: string; raw: string }, deliveryId: string): Promise<string>;
-  sendUrgentSms(text: string, deliveryId: string): Promise<string>;
+  readInbox?(): Promise<IncomingEmail[]>;
+  mailboxAddress?: string;
+  sendReview?(card: ReviewCard, deliveryId: string): Promise<string>;
+  sendReply?(message: { threadId: string; raw: string }, deliveryId: string): Promise<string>;
+  sendUrgentSms?(text: string, deliveryId: string): Promise<string>;
 }
 
 export type WorkflowIssue =
@@ -28,6 +28,7 @@ export class DeliveryRejected extends Error {}
 
 const actions: Decision[] = ['approve', 'edit', 'reject'];
 const urgentAlert = 'Urgent email may need immediate attention. Check the Greenline test inbox.';
+export const testReviewThreadPrefix = 'greenline-review-test-';
 
 function reviewCard(draft: Draft): ReviewCard {
   return {
@@ -57,8 +58,17 @@ export function createWorkflow(
   }
 
   async function deliver(job: DeliveryJob): Promise<string> {
-    if (job.kind === 'urgent_sms') return providers.sendUrgentSms(urgentAlert, job.id);
-    if (job.kind === 'draft_review') return providers.sendReview(reviewCard(job.draft), job.id);
+    if (job.kind === 'urgent_sms') {
+      if (!providers.sendUrgentSms) throw new DeliveryRejected('Urgent SMS provider is disabled');
+      return providers.sendUrgentSms(urgentAlert, job.id);
+    }
+    if (job.kind === 'draft_review') {
+      if (!providers.sendReview) throw new DeliveryRejected('WhatsApp review provider is disabled');
+      return providers.sendReview(reviewCard(job.draft), job.id);
+    }
+    if (job.threadId.startsWith(testReviewThreadPrefix) || !providers.sendReply || !providers.mailboxAddress) {
+      throw new DeliveryRejected('Client email delivery is disabled for this job');
+    }
 
     let raw: string;
     try {
@@ -98,6 +108,7 @@ export function createWorkflow(
   }
 
   async function pollInbox() {
+    if (!providers.readInbox) return;
     let inbox: IncomingEmail[];
     try {
       inbox = await providers.readInbox();

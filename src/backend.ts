@@ -1,6 +1,7 @@
 import { createApp } from './app.ts';
 import type { loadConfig } from './config.ts';
 import { supabaseWorkflowRpc } from './supabase.ts';
+import { whatsappReviewSender } from './whatsapp/cloud.ts';
 import { workflowStore } from './workflow/store.ts';
 import { createWorkflow, type WorkflowIssue, type WorkflowProviders } from './workflow/workflow.ts';
 
@@ -15,17 +16,19 @@ export function createBackend(
   config: ReturnType<typeof loadConfig>,
   { providers, transport = fetch, reportIssue, pollIntervalMs = 30_000 }: BackendOptions = {},
 ) {
-  if (!providers) return createApp(config, transport);
-  if (!config.supabase || !config.whatsapp) {
-    throw new Error('Configure Supabase and WhatsApp before starting the Greenline worker');
-  }
-  if (!Number.isFinite(pollIntervalMs) || pollIntervalMs < 1000) {
-    throw new Error('Greenline polling interval must be at least one second');
+  if (!config.supabase) {
+    if (providers) throw new Error('Configure Supabase before starting the Greenline worker');
+    return createApp(config, transport);
   }
 
   const store = workflowStore(supabaseWorkflowRpc(config.supabase, transport));
-  const workflow = createWorkflow(store, providers, reportIssue);
+  const sendReview = config.whatsappSend && whatsappReviewSender(config.whatsappSend, transport);
+  const workflow = createWorkflow(store, { sendReview, ...providers }, reportIssue);
   const server = createApp(config, transport, undefined, workflow);
+  if (!sendReview && !providers) return server;
+  if (!Number.isFinite(pollIntervalMs) || pollIntervalMs < 1000) {
+    throw new Error('Greenline polling interval must be at least one second');
+  }
   let timer: NodeJS.Timeout | undefined;
   let running = false;
 

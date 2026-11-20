@@ -30,7 +30,7 @@ export function supabaseWorkflowRpc(config: SupabaseConfig, transport = fetch): 
       headers: { apikey: config.secretKey, 'Content-Type': 'application/json' },
       body: JSON.stringify(args),
       redirect: 'error',
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(procedure === 'greenline_owner_event' ? 3000 : 8000),
     });
     if (!response.ok) throw new Error(`Greenline database operation failed (${procedure}, ${response.status})`);
     return response.json();

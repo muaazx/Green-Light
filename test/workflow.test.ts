@@ -3,13 +3,15 @@ import { createHmac } from 'node:crypto';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
+import { setTimeout as delay } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 import { createApp } from '../src/app.ts';
+import { createBackend } from '../src/backend.ts';
 import { loadConfig } from '../src/config.ts';
 import { supabaseWorkflowRpc } from '../src/supabase.ts';
 import { workflowStore, type IncomingEmail } from '../src/workflow/store.ts';
-import { DeliveryRejected, createWorkflow, type ReviewCard, type WorkflowIssue } from '../src/workflow/workflow.ts';
+import { DeliveryRejected, createWorkflow, testReviewThreadPrefix, type ReviewCard, type WorkflowIssue } from '../src/workflow/workflow.ts';
 
 const appSecret = 'fictional-meta-app-secret';
 const ownerNumber = '15550100123';
@@ -19,7 +21,7 @@ const fixture = {
   receivedAt: '2026-11-20T09:00:00Z',
 };
 
-async function setup(t: TestContext, fixtures: IncomingEmail[], rejectSms?: Error) {
+async function localDatabase(t: TestContext) {
   const db = new PGlite();
   t.after(() => db.close());
   await db.exec('create role anon; create role authenticated; create role service_role bypassrls');
@@ -43,7 +45,11 @@ async function setup(t: TestContext, fixtures: IncomingEmail[], rejectSms?: Erro
     );
     return Response.json(rows[0].result);
   };
+  return { db, supabase, transport };
+}
 
+async function setup(t: TestContext, fixtures: IncomingEmail[], rejectSms?: Error) {
+  const { db, supabase, transport } = await localDatabase(t);
   const sent: { id: string; card: ReviewCard }[] = [];
   const replies: { threadId: string; raw: string }[] = [];
   const order: string[] = [];
@@ -110,6 +116,96 @@ async function setup(t: TestContext, fixtures: IncomingEmail[], rejectSms?: Erro
 
   return { db, workflow, sent, replies, order, issues, tap, revision };
 }
+
+test('startup wires Supabase and Cloud API, persists wamid, and acknowledges repeated owner taps', async t => {
+  const { db, supabase, transport: sqlTransport } = await localDatabase(t);
+  const config = loadConfig({
+    SUPABASE_URL: supabase.url, SUPABASE_SECRET_KEY: supabase.secretKey,
+    META_APP_SECRET: appSecret, WHATSAPP_VERIFY_TOKEN: 'fictional-verify',
+    WHATSAPP_PHONE_NUMBER_ID: phoneNumberId, WHATSAPP_OWNER_ID: ownerNumber,
+    WHATSAPP_ACCESS_TOKEN: 'fictional-cloud-token',
+  });
+  const calls: string[] = [];
+  const outboundId = 'wamid.greenline-demo';
+  const cards: { body: { text: string }; action: { buttons: { type: string; reply: { id: string; title: string } }[] } }[] = [];
+  const transport: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    calls.push(url.pathname.split('/').at(-1)!);
+    if (url.origin === supabase.url) return sqlTransport(input, init);
+
+    assert.equal(String(url), 'https://graph.facebook.com/v23.0/123456/messages');
+    assert.equal(init?.method, 'POST');
+    assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer fictional-cloud-token');
+    const payload = JSON.parse(String(init?.body));
+    assert.equal(payload.messaging_product, 'whatsapp');
+    assert.equal(payload.to, ownerNumber);
+    assert.equal(payload.type, 'interactive');
+    assert.equal(payload.interactive.type, 'button');
+    cards.push(payload.interactive);
+    return Response.json({ messages: [{ id: outboundId }] });
+  };
+  const staging = createWorkflow(workflowStore(supabaseWorkflowRpc(supabase, transport)), {});
+  const threadId = testReviewThreadPrefix + 'fixture';
+  await staging.ingest({ ...fixture, id: threadId, threadId, subject: 'Fictional quote', body: '' });
+  const issues: WorkflowIssue[] = [];
+  const app = createBackend(config, { transport, pollIntervalMs: 1000, reportIssue: issue => issues.push(issue) });
+  app.listen(0, '127.0.0.1');
+  await once(app, 'listening');
+  const endpoint = `http://127.0.0.1:${(app.address() as AddressInfo).port}/webhooks/whatsapp`;
+  const jobs = async () => (await db.query<{
+    kind: string; status: string; provider_message_id: string | null;
+  }>('select kind, status, provider_message_id from public.delivery_jobs order by kind')).rows;
+  async function waitFor(check: () => Promise<boolean>) {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (await check()) return;
+      await delay(25);
+    }
+    assert.fail('Timed out waiting for workflow state');
+  }
+
+  try {
+    await waitFor(async () => (await jobs())[0]?.status === 'sent');
+    assert.deepEqual(await jobs(), [{ kind: 'draft_review', status: 'sent', provider_message_id: outboundId }]);
+    assert.equal(cards.length, 1);
+    assert.match(cards[0].body.text, /Subject: Re: Fictional quote/);
+    const buttons = cards[0].action.buttons;
+    assert.deepEqual(buttons.map(button => button.reply.title), ['Approve', 'Edit', 'Reject']);
+    assert.ok(buttons.every(button => button.type === 'reply'));
+    const challenge = await fetch(`${endpoint}?hub.mode=subscribe&hub.verify_token=fictional-verify&hub.challenge=42`);
+    assert.equal(challenge.status, 200);
+    assert.equal(await challenge.text(), '42');
+
+    const tap = {
+      id: 'wamid.owner-tap', from: ownerNumber, type: 'interactive', context: { id: outboundId },
+      interactive: { type: 'button_reply', button_reply: buttons[0].reply },
+    };
+    const body = JSON.stringify({
+      object: 'whatsapp_business_account',
+      entry: [{ changes: [{ field: 'messages', value: {
+        metadata: { phone_number_id: phoneNumberId }, messages: [tap, tap],
+      } }] }],
+    });
+    const signature = createHmac('sha256', appSecret).update(body).digest('hex');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await fetch(endpoint, {
+        method: 'POST', body, headers: { 'x-hub-signature-256': `sha256=${signature}` },
+      });
+      assert.equal(response.status, 200);
+    }
+    await waitFor(async () => (await jobs()).some(job => job.kind === 'email_reply' && job.status === 'failed'));
+    assert.equal(cards.length, 1);
+    assert.deepEqual((await db.query('select action, whatsapp_message_id from public.owner_decisions')).rows, [
+      { action: 'approve', whatsapp_message_id: tap.id },
+    ]);
+    assert.equal(calls.filter(call => call === 'greenline_owner_event').length, 2);
+    for (const rpc of ['ingest', 'owner_event', 'claim_delivery', 'finish_delivery', 'expire_deliveries']) {
+      assert.ok(calls.includes(`greenline_${rpc}`));
+    }
+    assert.deepEqual(issues.map(issue => issue.step === 'delivery' && issue.kind), ['email_reply']);
+  } finally {
+    await new Promise<void>((resolve, reject) => app.close(error => error ? reject(error) : resolve()));
+  }
+});
 
 test('quote intake, owner editing, fresh approval, Gmail delivery and replay protection', async t => {
   const { db, workflow, sent, replies, tap, revision } = await setup(t, [{

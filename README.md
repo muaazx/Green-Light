@@ -33,13 +33,19 @@ Run `node --test test/workflow.test.ts` for the full simulated demo. It exercise
 
 ## Verify the WhatsApp sandbox
 
-1. In the existing Meta sandbox, whitelist your test phone. Set the four webhook settings and two probe settings shown in [.env.example](.env.example). Use the sandbox **phone number ID** for `WHATSAPP_PHONE_NUMBER_ID` and your international number without the plus sign for `WHATSAPP_OWNER_ID`. Choose a random webhook verify token for Greenline and use the same token in Meta.
-2. Restart the app and expose port 3000 through a free HTTPS tunnel. Use the tunnel URL plus `/webhooks/whatsapp` as the sandbox callback and subscribe to the WhatsApp `messages` field.
-3. Send a message from your test phone to the Meta test sender to open the conversation. In a second terminal run `npm run whatsapp:probe`.
-4. Tap a button and check for `WhatsApp sandbox tap received` in the server terminal. The probe only verifies the connection and the sender check.
+1. In the existing Meta sandbox, whitelist your test phone. Set `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `META_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`, and `WHATSAPP_OWNER_ID` on the running backend. Use the sandbox **phone number ID** and the whitelisted owner's international number without the plus sign. Use the same verify token in the backend and Meta. `META_GRAPH_VERSION` is an optional override.
+2. Set the Meta callback to the Render service URL plus `/webhooks/whatsapp` and subscribe to the WhatsApp `messages` field. For a local backend, use an HTTPS tunnel to the port shown in the startup log.
+3. Send a WhatsApp message from the whitelisted phone to the sandbox sender to open the conversation.
+4. In a terminal with `.env` pointed at the running backend's Supabase project, run:
+
+   ```powershell
+   npm run whatsapp:review
+   ```
+
+   The command saves a fictional quote and queues a review. Allow up to one poll interval for the card to arrive. Tap **Edit** and quote the original card with your replacement text, or tap **Approve** or **Reject**. The synthetic quote is permanently blocked from Gmail delivery. To test the WhatsApp transport alone, use `npm run whatsapp:probe`.
 
 ## Live integration phase
 
-Live adapters implement `WorkflowProviders` in `src/workflow/workflow.ts`. Pass them to `createBackend` in `src/backend.ts` to activate the inbox poller, the delivery worker, and the approval callback. The default worker interval is 30 seconds between cycles. Provider calls need bounded timeouts. A send error should be reported as a definite rejection only if the provider did not accept the request.
+Startup connects the workflow to Supabase when its URL and server key are configured. Adding the complete WhatsApp settings activates the review worker. It polls every 30 seconds between cycles. The webhook persists owner actions before acknowledging them and returns a retryable status if persistence fails.
 
-The server starts in foundation mode pending live adapter setup. Run the real Gmail, Meta sandbox, and Twilio free-trial tests before recording the demo. Automatic client acknowledgments are disabled until the owner approves exact text and a trigger. Quote and invoice follow-ups, morning briefs, calendar, and LinkedIn publishing and prospecting follow the initial email demo.
+Gmail inbox polling and Gmail and Twilio delivery are disabled in this integration step. If the worker claims a job for a disabled channel, it records a failure without contacting that provider. Use only the Meta sandbox and fictional contacts. Automatic client acknowledgments are disabled until the owner approves exact text and a trigger. Quote and invoice follow-ups, morning briefs, calendar, and LinkedIn publishing and prospecting follow the initial email demo.

@@ -8,8 +8,7 @@ const probeActions = ['approve', 'edit', 'reject'] as const;
 type ProbeAction = typeof probeActions[number];
 
 export const probeButtons = probeActions.map(action => ({
-  type: 'reply',
-  reply: { id: `greenline-probe:${action}`, title: action[0].toUpperCase() + action.slice(1) },
+  id: `greenline-probe:${action}`, title: action[0].toUpperCase() + action.slice(1),
 }));
 
 function record(value: unknown): Record<string, unknown> {
@@ -109,6 +108,7 @@ export async function handleWhatsAppWebhook(
   }
 
   let deferred = false;
+  const seen = new Set<string>();
   for (const message of readOwnerMessages(payload, config)) {
     const button = buttonId(message);
     const action = probeActions.find(item => button === `greenline-probe:${item}`);
@@ -117,7 +117,15 @@ export async function handleWhatsAppWebhook(
       continue;
     }
     const event = ownerEvent(message, button);
-    if (event && onOwnerEvent && await onOwnerEvent(event) === 'defer') deferred = true;
+    if (!event || !onOwnerEvent || seen.has(event.messageId)) continue;
+    seen.add(event.messageId);
+    try {
+      if (await onOwnerEvent(event) === 'defer') deferred = true;
+    } catch {
+      console.error('Greenline could not persist a WhatsApp owner event');
+      res.writeHead(503).end();
+      return;
+    }
   }
   res.writeHead(deferred ? 503 : 200).end();
 }

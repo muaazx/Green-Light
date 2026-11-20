@@ -1,3 +1,5 @@
+import type { WorkflowRpc } from './workflow/store.ts';
+
 export interface SupabaseConfig {
   url: string;
   secretKey: string;
@@ -19,4 +21,18 @@ export async function supabaseReady(config: SupabaseConfig, transport = fetch): 
   } catch {
     return false;
   }
+}
+
+export function supabaseWorkflowRpc(config: SupabaseConfig, transport = fetch): WorkflowRpc {
+  return async (procedure, args) => {
+    const response = await transport(new URL(`/rest/v1/rpc/${procedure}`, config.url), {
+      method: 'POST',
+      headers: { apikey: config.secretKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify(args),
+      redirect: 'error',
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!response.ok) throw new Error(`Greenline database operation failed (${procedure}, ${response.status})`);
+    return response.json();
+  };
 }

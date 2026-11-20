@@ -1,0 +1,130 @@
+import { gmailRawMessage } from '../email/gmail-message.ts';
+import { prepareEmail } from './triage.ts';
+import type {
+  Decision, DeliveryJob, DeliveryKind, DeliveryResult, Draft, IncomingEmail,
+  OwnerEvent, OwnerEventResult, WorkflowStore,
+} from './store.ts';
+
+export interface ReviewCard {
+  text: string;
+  buttons: { id: string; title: string }[];
+}
+
+export interface WorkflowProviders {
+  // Keep returning a message until ingest resolves successfully. Do not mark it read here.
+  readInbox(): Promise<IncomingEmail[]>;
+  mailboxAddress: string;
+  sendReview(card: ReviewCard, deliveryId: string): Promise<string>;
+  sendReply(message: { threadId: string; raw: string }, deliveryId: string): Promise<string>;
+  sendUrgentSms(text: string, deliveryId: string): Promise<string>;
+}
+
+export type WorkflowIssue =
+  | { step: 'inbox' | 'ingest' | 'queue' }
+  | { step: 'delivery'; kind: DeliveryKind; id: string; status: 'failed' | 'unknown' };
+
+// Use this only when the provider definitively did not accept the request.
+export class DeliveryRejected extends Error {}
+
+const actions: Decision[] = ['approve', 'edit', 'reject'];
+const urgentAlert = 'Urgent email may need immediate attention. Check the Greenline test inbox.';
+
+function reviewCard(draft: Draft): ReviewCard {
+  return {
+    text: `Draft v${draft.version}\nTo: ${draft.recipient}\nSubject: ${draft.subject}\n\n${draft.body}\n\nTo edit, tap Edit, then reply to this message with the replacement body (max 400 characters).`,
+    buttons: actions.map(action => ({
+      id: `greenline-draft:${draft.id}:${action}`,
+      title: action[0].toUpperCase() + action.slice(1),
+    })),
+  };
+}
+
+export function createWorkflow(
+  store: WorkflowStore,
+  providers: WorkflowProviders,
+  reportIssue: (issue: WorkflowIssue) => void = issue => console.error('Greenline workflow issue', issue),
+) {
+  async function ingest(input: IncomingEmail) {
+    const { email, category, draft } = prepareEmail(input);
+    return store.ingest(email, category, draft);
+  }
+
+  async function handleOwnerEvent(event: OwnerEvent): Promise<OwnerEventResult> {
+    if (event.action !== 'revision') return store.ownerEvent(event);
+    const body = event.body.trim();
+    if (!body || body.length > 400 || /\u0000/u.test(body)) return 'ignored';
+    return store.ownerEvent({ ...event, body });
+  }
+
+  async function deliver(job: DeliveryJob): Promise<string> {
+    if (job.kind === 'urgent_sms') return providers.sendUrgentSms(urgentAlert, job.id);
+    if (job.kind === 'draft_review') return providers.sendReview(reviewCard(job.draft), job.id);
+
+    let raw: string;
+    try {
+      raw = gmailRawMessage(providers.mailboxAddress, {
+        to: job.draft.recipient,
+        subject: job.draft.subject,
+        text: job.draft.body,
+        headers: job.internetMessageId ? { 'In-Reply-To': job.internetMessageId } : undefined,
+      }, job.id, new Date(job.startedAt));
+    } catch {
+      throw new DeliveryRejected('Cannot format approved email');
+    }
+    return providers.sendReply({ threadId: job.threadId, raw }, job.id);
+  }
+
+  async function drainQueue(limit = 50) {
+    for (const job of await store.expireDeliveries()) {
+      reportIssue({ step: 'delivery', ...job, status: 'unknown' });
+    }
+    for (let i = 0; i < limit; i++) {
+      const job = await store.claimDelivery();
+      if (!job) break;
+
+      let result: DeliveryResult;
+      try {
+        const providerId = await deliver(job);
+        result = providerId?.trim() ? { status: 'sent', providerId } : { status: 'unknown' };
+      } catch (error) {
+        result = { status: error instanceof DeliveryRejected ? 'failed' : 'unknown' };
+      }
+
+      const recorded = await store.finishDelivery(job.id, result);
+      if (result.status !== 'sent' || !recorded) {
+        reportIssue({ step: 'delivery', id: job.id, kind: job.kind, status: recorded && result.status === 'failed' ? 'failed' : 'unknown' });
+      }
+    }
+  }
+
+  async function pollInbox() {
+    let inbox: IncomingEmail[];
+    try {
+      inbox = await providers.readInbox();
+    } catch {
+      reportIssue({ step: 'inbox' });
+      return;
+    }
+    for (const email of inbox) {
+      try {
+        await ingest(email);
+      } catch {
+        reportIssue({ step: 'ingest' });
+      }
+    }
+  }
+
+  let cycle: Promise<void> | undefined;
+  function runCycle() {
+    cycle ??= (async () => {
+      await pollInbox();
+      try {
+        await drainQueue();
+      } catch {
+        reportIssue({ step: 'queue' });
+      }
+    })().finally(() => { cycle = undefined; });
+    return cycle;
+  }
+  return { ingest, handleOwnerEvent, runCycle };
+}

@@ -2,11 +2,13 @@ import { createServer } from 'node:http';
 import type { loadConfig } from './config.ts';
 import { supabaseReady } from './supabase.ts';
 import { handleWhatsAppWebhook } from './whatsapp/webhook.ts';
+import type { createWorkflow } from './workflow/workflow.ts';
 
 export function createApp(
   config: ReturnType<typeof loadConfig>,
   transport = fetch,
   onProbe = (action: string) => console.log(`WhatsApp sandbox tap received: ${action}`),
+  workflow?: Pick<ReturnType<typeof createWorkflow>, 'handleOwnerEvent'>,
 ) {
   return createServer(async (req, res) => {
     try {
@@ -23,7 +25,7 @@ export function createApp(
         return;
       }
       if (url.pathname === '/webhooks/whatsapp' && config.whatsapp) {
-        await handleWhatsAppWebhook(req, res, url, config.whatsapp, onProbe);
+        await handleWhatsAppWebhook(req, res, url, config.whatsapp, onProbe, workflow?.handleOwnerEvent);
         return;
       }
       res.writeHead(404).end();

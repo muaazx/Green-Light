@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { WhatsAppWebhookConfig } from '../config.ts';
+import type { OwnerEvent, OwnerEventResult } from '../workflow/store.ts';
 import { verifyWebhookSignature } from './signature.ts';
 
 const probeActions = ['approve', 'edit', 'reject'] as const;
@@ -19,11 +20,10 @@ function items(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
-function readProbeActions(payload: unknown, config: WhatsAppWebhookConfig): ProbeAction[] {
+function* readOwnerMessages(payload: unknown, config: WhatsAppWebhookConfig) {
   const root = record(payload);
-  if (root.object !== 'whatsapp_business_account') return [];
+  if (root.object !== 'whatsapp_business_account') return;
 
-  const actions: ProbeAction[] = [];
   for (const entry of items(root.entry)) {
     for (const change of items(record(entry).changes)) {
       const { field, value } = record(change);
@@ -31,15 +31,29 @@ function readProbeActions(payload: unknown, config: WhatsAppWebhookConfig): Prob
       if (field !== 'messages' || record(metadata).phone_number_id !== config.phoneNumberId) continue;
 
       for (const message of items(messages)) {
-        const { from, type, interactive } = record(message);
-        const reply = record(interactive);
-        if (from !== config.ownerId || type !== 'interactive' || reply.type !== 'button_reply') continue;
-        const action = probeActions.find(item => record(reply.button_reply).id === `greenline-probe:${item}`);
-        if (action) actions.push(action);
+        const data = record(message);
+        if (data.from === config.ownerId) yield data;
       }
     }
   }
-  return actions;
+}
+
+function buttonId(message: Record<string, unknown>): string | undefined {
+  const interactive = record(message.interactive);
+  const id = record(interactive.button_reply).id;
+  if (message.type === 'interactive' && interactive.type === 'button_reply' && typeof id === 'string') return id;
+}
+
+function ownerEvent(message: Record<string, unknown>, button: string | undefined): OwnerEvent | undefined {
+  const messageId = message.id;
+  const context = record(message.context).id;
+  if (typeof messageId !== 'string' || !messageId || typeof context !== 'string' || !context) return;
+  if (button) {
+    const match = /^greenline-draft:([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}):(approve|edit|reject)$/.exec(button);
+    if (match) return { messageId, context, action: match[2] as ProbeAction, draftId: match[1] };
+  }
+  const body = record(message.text).body;
+  if (message.type === 'text' && typeof body === 'string') return { messageId, context, action: 'revision', body };
 }
 
 export async function handleWhatsAppWebhook(
@@ -48,6 +62,7 @@ export async function handleWhatsAppWebhook(
   url: URL,
   config: WhatsAppWebhookConfig,
   onProbe: (action: ProbeAction) => void,
+  onOwnerEvent?: (event: OwnerEvent) => Promise<OwnerEventResult>,
 ): Promise<void> {
   if (req.method === 'GET') {
     const token = Buffer.from(url.searchParams.get('hub.verify_token') ?? '');
@@ -93,6 +108,16 @@ export async function handleWhatsAppWebhook(
     return;
   }
 
-  for (const action of readProbeActions(payload, config)) onProbe(action);
-  res.writeHead(200).end();
+  let deferred = false;
+  for (const message of readOwnerMessages(payload, config)) {
+    const button = buttonId(message);
+    const action = probeActions.find(item => button === `greenline-probe:${item}`);
+    if (action) {
+      onProbe(action);
+      continue;
+    }
+    const event = ownerEvent(message, button);
+    if (event && onOwnerEvent && await onOwnerEvent(event) === 'defer') deferred = true;
+  }
+  res.writeHead(deferred ? 503 : 200).end();
 }

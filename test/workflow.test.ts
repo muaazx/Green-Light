@@ -1,0 +1,220 @@
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
+import type { AddressInfo } from 'node:net';
+import { test, type TestContext } from 'node:test';
+import { PGlite } from '@electric-sql/pglite';
+import { createApp } from '../src/app.ts';
+import { loadConfig } from '../src/config.ts';
+import { supabaseWorkflowRpc } from '../src/supabase.ts';
+import { workflowStore, type IncomingEmail } from '../src/workflow/store.ts';
+import { DeliveryRejected, createWorkflow, type ReviewCard, type WorkflowIssue } from '../src/workflow/workflow.ts';
+
+const appSecret = 'fictional-meta-app-secret';
+const ownerNumber = '15550100123';
+const phoneNumberId = '123456';
+const fixture = {
+  sender: 'Fictional Client <client@example.test>',
+  receivedAt: '2026-11-20T09:00:00Z',
+};
+
+async function setup(t: TestContext, fixtures: IncomingEmail[], rejectSms?: Error) {
+  const db = new PGlite();
+  t.after(() => db.close());
+  await db.exec('create role anon; create role authenticated; create role service_role bypassrls');
+  for (const migration of ['202611190001_demo_foundation', '202611200001_demo_workflows']) {
+    const sql = await readFile(new URL(`../supabase/migrations/${migration}.sql`, import.meta.url), 'utf8');
+    await db.exec(sql);
+  }
+  await db.exec('set role service_role');
+
+  const supabase = { url: 'https://greenlinetest.supabase.co', secretKey: 'sb_secret_fictional' };
+  const transport: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    assert.equal(url.origin, supabase.url);
+    assert.equal(new Headers(init?.headers).get('apikey'), supabase.secretKey);
+    const name = url.pathname.match(/^\/rest\/v1\/rpc\/(greenline_[a-z_]+)$/)?.[1];
+    assert.ok(name);
+    const entries = Object.entries(JSON.parse(String(init?.body)));
+    const params = entries.map(([parameter], index) => `${parameter} => $${index + 1}`);
+    const { rows } = await db.query<{ result: unknown }>(
+      `select public.${name}(${params.join(', ')}) as result`, entries.map(([, value]) => value),
+    );
+    return Response.json(rows[0].result);
+  };
+
+  const sent: { id: string; card: ReviewCard }[] = [];
+  const replies: { threadId: string; raw: string }[] = [];
+  const order: string[] = [];
+  const issues: WorkflowIssue[] = [];
+  const workflow = createWorkflow(workflowStore(supabaseWorkflowRpc(supabase, transport)), {
+    readInbox: async () => fixtures,
+    mailboxAddress: 'owner@example.test',
+    async sendReview(card) {
+      const id = `wamid.review${sent.length + 1}`;
+      sent.push({ id, card });
+      order.push('review');
+      return id;
+    },
+    async sendReply(message) {
+      replies.push(message);
+      order.push('email');
+      return `gmail-reply-${replies.length}`;
+    },
+    async sendUrgentSms() {
+      order.push('sms');
+      if (rejectSms) throw rejectSms;
+      return 'sms-1';
+    },
+  }, issue => issues.push(issue));
+
+  const config = loadConfig({
+    META_APP_SECRET: appSecret, META_WEBHOOK_VERIFY_TOKEN: 'fictional-verify',
+    WHATSAPP_PHONE_NUMBER_ID: phoneNumberId, WHATSAPP_OWNER_ID: ownerNumber,
+  });
+  const app = createApp(config, transport, undefined, workflow);
+  app.listen(0, '127.0.0.1');
+  await once(app, 'listening');
+  t.after(() => new Promise<void>((resolve, reject) => app.close(error => error ? reject(error) : resolve())));
+  const endpoint = `http://127.0.0.1:${(app.address() as AddressInfo).port}/webhooks/whatsapp`;
+
+  async function webhook(message: Record<string, unknown>) {
+    const body = JSON.stringify({
+      object: 'whatsapp_business_account',
+      entry: [{ changes: [{ field: 'messages', value: {
+        metadata: { phone_number_id: phoneNumberId },
+        messages: [{ from: ownerNumber, ...message }],
+      } }] }],
+    });
+    const signature = createHmac('sha256', appSecret).update(body).digest('hex');
+    const response = await fetch(endpoint, {
+      method: 'POST', body, headers: { 'x-hub-signature-256': `sha256=${signature}` },
+    });
+    return response.status;
+  }
+
+  function tap(review: typeof sent[number], title: string, id: string, overrides = {}) {
+    const button = review.card.buttons.find(candidate => candidate.title === title);
+    assert.ok(button);
+    return webhook({
+      id, type: 'interactive', context: { id: review.id },
+      interactive: { type: 'button_reply', button_reply: { id: button.id, title } },
+      ...overrides,
+    });
+  }
+
+  function revision(review: typeof sent[number], id: string, body: string) {
+    return webhook({ id, type: 'text', context: { id: review.id }, text: { body } });
+  }
+
+  return { db, workflow, sent, replies, order, issues, tap, revision };
+}
+
+test('quote intake, owner editing, fresh approval, Gmail delivery and replay protection', async t => {
+  const { db, workflow, sent, replies, tap, revision } = await setup(t, [{
+    ...fixture, id: 'quote-1', threadId: 'thread-1', internetMessageId: '<quote@example.test>',
+    subject: 'Quote request', body: 'Could you send me a price for new flooring?',
+  }]);
+  await Promise.all([workflow.runCycle(), workflow.runCycle()]);
+  assert.equal(sent.length, 1);
+  assert.equal(replies.length, 0);
+  const [original] = sent;
+  assert.match(original.card.text, /To: client@example.test\nSubject: Re: Quote request/);
+  assert.match(original.card.text, /Thanks for asking for a quote/);
+  await assert.rejects(db.exec(`
+    insert into public.delivery_jobs (email_id, draft_version_id, kind)
+    select email_id, id, 'email_reply' from public.draft_versions
+  `), /foreign key/);
+
+  await tap(original, 'Approve', 'wrong-owner', { from: '15550100124' });
+  await tap(original, 'Approve', 'wrong-context', { context: { id: 'unrelated' } });
+  await revision(original, 'edit-without-tap', 'This should be ignored.');
+  await workflow.runCycle();
+  assert.equal(sent.length, 1);
+  assert.equal(replies.length, 0);
+
+  assert.equal(await tap(original, 'Edit', 'owner-edit-1'), 200);
+  await revision(original, 'owner-too-long', 'x'.repeat(401));
+  await revision(original, 'owner-revision-1', 'Thanks. Could you send the room dimensions?');
+  await revision(original, 'owner-revision-1', 'Thanks. Could you send the room dimensions?');
+  await tap(original, 'Approve', 'old-approve');
+  await workflow.runCycle();
+  assert.equal(sent.length, 2);
+  assert.equal(replies.length, 0);
+  const updated = sent[1];
+  assert.match(updated.card.text, /Draft v2[\s\S]*Thanks. Could you send the room dimensions\?/);
+  await Promise.all([
+    tap(updated, 'Approve', 'owner-approve-2'),
+    tap(updated, 'Approve', 'owner-approve-2'),
+    tap(updated, 'Approve', 'owner-approve-2-again'),
+  ]);
+  await workflow.runCycle();
+  await workflow.runCycle();
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].threadId, 'thread-1');
+  const [header, body] = Buffer.from(replies[0].raw, 'base64url').toString().split('\r\n\r\n');
+  assert.match(header, /To: client@example.test/);
+  assert.match(header, /In-Reply-To: <quote@example.test>/);
+  assert.equal(Buffer.from(body.trim(), 'base64').toString(), 'Thanks. Could you send the room dimensions?');
+  const result = await db.query('select category from public.incoming_emails');
+  assert.deepEqual(result.rows, [{ category: 'quote' }]);
+});
+
+test('water leak alerts the owner once before review and rejection sends no client reply', async t => {
+  const { db, workflow, sent, replies, tap, order } = await setup(t, [{
+    ...fixture, id: 'other-1', threadId: 'thread-2', subject: 'Thanks for your time', body: 'I appreciate the visit.',
+  }, {
+    ...fixture, id: 'urgent-1', threadId: 'thread-3', subject: 'Quote for a water leak',
+    body: 'Water is leaking from a pipe.',
+  }]);
+  await workflow.runCycle();
+  assert.deepEqual(order, ['sms', 'review', 'review']);
+  assert.equal(replies.length, 0);
+  const urgent = sent.find(review => review.card.text.includes('Quote for a water leak'));
+  assert.ok(urgent);
+  await tap(urgent, 'Reject', 'owner-reject');
+  await tap(urgent, 'Approve', 'approve-after-rejection');
+  await workflow.runCycle();
+  assert.deepEqual(order, ['sms', 'review', 'review']);
+  assert.equal(replies.length, 0);
+  const other = sent.find(review => review.card.text.includes('Thanks for your time'));
+  assert.ok(other);
+  await tap(other, 'Approve', 'other-approved');
+  await workflow.runCycle();
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].threadId, 'thread-2');
+  const result = await db.query('select category from public.incoming_emails order by gmail_message_id');
+  assert.deepEqual(result.rows, [{ category: 'other' }, { category: 'urgent' }]);
+});
+
+test('invalid reply address still permits an alert, and an interrupted send is never resent', async t => {
+  const { db, workflow, order, issues } = await setup(t, [{
+    ...fixture, id: 'urgent-2', threadId: 'thread-4', sender: 'invalid',
+    subject: 'Fuite d’eau', body: 'Urgent',
+  }], new Error('Provider outcome unavailable'));
+  await workflow.runCycle();
+  await workflow.runCycle();
+  assert.deepEqual(order, ['sms']);
+  assert.equal(issues.length, 1);
+  assert.equal(issues[0].step === 'delivery' && issues[0].status, 'unknown');
+  const result = await db.query('select kind, status from public.delivery_jobs');
+  assert.deepEqual(result.rows, [{ kind: 'urgent_sms', status: 'unknown' }]);
+});
+
+test('definite provider rejection is recorded as failed and stale claimed jobs are quarantined', async t => {
+  const { db, workflow, sent, issues } = await setup(t, [{
+    ...fixture, id: 'urgent-3', threadId: 'thread-5', subject: 'Boiler has broken', body: '',
+  }], new DeliveryRejected('Provider declined the test destination'));
+  await workflow.ingest({
+    ...fixture, id: 'abandoned', threadId: 'thread-abandoned', subject: 'A question', body: '',
+  });
+  await db.query('select public.greenline_claim_delivery()');
+  await db.exec("update public.delivery_jobs set started_at = now() - interval '10 minutes' where status = 'sending'");
+  await workflow.runCycle();
+  await workflow.runCycle();
+  assert.equal(sent.length, 1);
+  assert.deepEqual(issues.map(issue => issue.step === 'delivery' && [issue.kind, issue.status]), [
+    ['draft_review', 'unknown'], ['urgent_sms', 'failed'],
+  ]);
+});

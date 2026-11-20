@@ -1,10 +1,10 @@
-import { createApp } from './app.ts';
+import { createBackend } from './backend.ts';
 import { loadConfig } from './config.ts';
 
 try {
   const host = '0.0.0.0';
   const config = loadConfig({ ...process.env, PORT: process.env.PORT ?? '10000' });
-  const server = createApp(config);
+  const server = createBackend(config);
   server.on('error', (error: NodeJS.ErrnoException) => {
     console.error(`Greenline could not start (${error.code ?? 'server error'})`);
     process.exitCode = 1;

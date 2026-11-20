@@ -25,7 +25,7 @@ async function localDatabase(t: TestContext) {
   const db = new PGlite();
   t.after(() => db.close());
   await db.exec('create role anon; create role authenticated; create role service_role bypassrls');
-  for (const migration of ['202611190001_demo_foundation', '202611200001_demo_workflows']) {
+  for (const migration of ['202611190001_demo_foundation', '202611200001_demo_workflows', '202611200002_whatsapp_edit_prompts']) {
     const sql = await readFile(new URL(`../supabase/migrations/${migration}.sql`, import.meta.url), 'utf8');
     await db.exec(sql);
   }
@@ -51,6 +51,7 @@ async function localDatabase(t: TestContext) {
 async function setup(t: TestContext, fixtures: IncomingEmail[], rejectSms?: Error) {
   const { db, supabase, transport } = await localDatabase(t);
   const sent: { id: string; card: ReviewCard }[] = [];
+  const prompts: { id: string; text: string }[] = [];
   const replies: { threadId: string; raw: string }[] = [];
   const order: string[] = [];
   const issues: WorkflowIssue[] = [];
@@ -61,6 +62,11 @@ async function setup(t: TestContext, fixtures: IncomingEmail[], rejectSms?: Erro
       const id = `wamid.review${sent.length + 1}`;
       sent.push({ id, card });
       order.push('review');
+      return id;
+    },
+    async sendEditPrompt(text) {
+      const id = `wamid.edit-prompt-${prompts.length + 1}`;
+      prompts.push({ id, text });
       return id;
     },
     async sendReply(message) {
@@ -110,14 +116,14 @@ async function setup(t: TestContext, fixtures: IncomingEmail[], rejectSms?: Erro
     });
   }
 
-  function revision(review: typeof sent[number], id: string, body: string) {
-    return webhook({ id, type: 'text', context: { id: review.id }, text: { body } });
+  function revision(quoted: { id: string }, id: string, body: string) {
+    return webhook({ id, type: 'text', context: { id: quoted.id }, text: { body } });
   }
 
-  return { db, workflow, sent, replies, order, issues, tap, revision };
+  return { db, workflow, sent, prompts, replies, order, issues, tap, revision };
 }
 
-test('startup wires Supabase and Cloud API, persists wamid, and acknowledges repeated owner taps', async t => {
+test('Cloud API sends one edit prompt and one Draft v2 after an unquoted owner reply', async t => {
   const { db, supabase, transport: sqlTransport } = await localDatabase(t);
   const config = loadConfig({
     SUPABASE_URL: supabase.url, SUPABASE_SECRET_KEY: supabase.secretKey,
@@ -126,7 +132,10 @@ test('startup wires Supabase and Cloud API, persists wamid, and acknowledges rep
     WHATSAPP_ACCESS_TOKEN: 'fictional-cloud-token',
   });
   const calls: string[] = [];
-  const outboundId = 'wamid.greenline-demo';
+  const outboundId = 'wamid.greenline-demo-1';
+  const prompts: string[] = [];
+  const logs: string[] = [];
+  t.mock.method(console, 'log', (message: string) => logs.push(message));
   const cards: { body: { text: string }; action: { buttons: { type: string; reply: { id: string; title: string } }[] } }[] = [];
   const transport: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
@@ -139,10 +148,14 @@ test('startup wires Supabase and Cloud API, persists wamid, and acknowledges rep
     const payload = JSON.parse(String(init?.body));
     assert.equal(payload.messaging_product, 'whatsapp');
     assert.equal(payload.to, ownerNumber);
+    if (payload.type === 'text') {
+      prompts.push(payload.text.body);
+      return Response.json({ messages: [{ id: 'wamid.greenline-edit-prompt' }] });
+    }
     assert.equal(payload.type, 'interactive');
     assert.equal(payload.interactive.type, 'button');
     cards.push(payload.interactive);
-    return Response.json({ messages: [{ id: outboundId }] });
+    return Response.json({ messages: [{ id: `wamid.greenline-demo-${cards.length}` }] });
   };
   const staging = createWorkflow(workflowStore(supabaseWorkflowRpc(supabase, transport)), {});
   const threadId = testReviewThreadPrefix + 'fixture';
@@ -175,29 +188,53 @@ test('startup wires Supabase and Cloud API, persists wamid, and acknowledges rep
     assert.equal(challenge.status, 200);
     assert.equal(await challenge.text(), '42');
 
-    const tap = {
-      id: 'wamid.owner-tap', from: ownerNumber, type: 'interactive', context: { id: outboundId },
-      interactive: { type: 'button_reply', button_reply: buttons[0].reply },
-    };
-    const body = JSON.stringify({
-      object: 'whatsapp_business_account',
-      entry: [{ changes: [{ field: 'messages', value: {
-        metadata: { phone_number_id: phoneNumberId }, messages: [tap, tap],
-      } }] }],
-    });
-    const signature = createHmac('sha256', appSecret).update(body).digest('hex');
-    for (let attempt = 0; attempt < 2; attempt++) {
+    async function webhook(messages: object[]) {
+      const body = JSON.stringify({
+        object: 'whatsapp_business_account',
+        entry: [{ changes: [{ field: 'messages', value: {
+          metadata: { phone_number_id: phoneNumberId }, messages,
+        } }] }],
+      });
+      const signature = createHmac('sha256', appSecret).update(body).digest('hex');
       const response = await fetch(endpoint, {
         method: 'POST', body, headers: { 'x-hub-signature-256': `sha256=${signature}` },
       });
       assert.equal(response.status, 200);
     }
-    await waitFor(async () => (await jobs()).some(job => job.kind === 'email_reply' && job.status === 'failed'));
-    assert.equal(cards.length, 1);
-    assert.deepEqual((await db.query('select action, whatsapp_message_id from public.owner_decisions')).rows, [
-      { action: 'approve', whatsapp_message_id: tap.id },
+    const edit = {
+      id: 'wamid.owner-tap', from: ownerNumber, type: 'interactive', context: { id: outboundId },
+      interactive: { type: 'button_reply', button_reply: buttons[1].reply },
+    };
+    await webhook([edit, edit]);
+    await webhook([edit]);
+    await waitFor(async () => (await jobs()).some(job => job.kind === 'edit_prompt' && job.status === 'sent'));
+    assert.deepEqual(prompts, [
+      'Reply with your replacement draft text (max 400 characters). You can quote this prompt or the original draft card.',
     ]);
-    assert.equal(calls.filter(call => call === 'greenline_owner_event').length, 2);
+    assert.equal(cards.length, 1);
+    const reply = { id: 'wamid.owner-replacement', from: ownerNumber, type: 'text', text: { body: 'Replacement draft text.' } };
+    await webhook([{ ...reply, from: '15550100124' }, { ...reply, context: { id: 'wamid.unrelated' } }]);
+    assert.deepEqual((await db.query('select version from public.draft_versions')).rows, [{ version: 1 }]);
+    await webhook([reply, reply]);
+    await webhook([reply]);
+    await waitFor(async () => (await jobs()).some(job => job.provider_message_id === 'wamid.greenline-demo-2'));
+    assert.equal(cards.length, 2);
+    assert.match(cards[1].body.text, /Draft v2[\s\S]*Replacement draft text\./);
+    assert.equal((await jobs()).some(job => job.kind === 'email_reply'), false);
+    await webhook([{
+      id: 'wamid.owner-approve', from: ownerNumber, type: 'interactive', context: { id: 'wamid.greenline-demo-2' },
+      interactive: { type: 'button_reply', button_reply: cards[1].action.buttons[0].reply },
+    }]);
+    await waitFor(async () => (await jobs()).some(job => job.kind === 'email_reply' && job.status === 'failed'));
+    assert.equal(cards.length, 2);
+    assert.deepEqual((await db.query('select action, whatsapp_message_id from public.owner_decisions order by created_at')).rows, [
+      { action: 'edit', whatsapp_message_id: edit.id },
+      { action: 'approve', whatsapp_message_id: 'wamid.owner-approve' },
+    ]);
+    assert.equal(calls.filter(call => call === 'greenline_owner_event').length, 6);
+    assert.ok(logs.some(line => line.includes('"action":"awaiting_edit"')));
+    assert.ok(logs.some(line => line.includes('"action":"revision_queued"') && line.includes('"eventType":"text.body"')));
+    assert.ok(logs.every(line => !line.includes(ownerNumber) && !line.includes(appSecret) && !line.includes(reply.text.body)));
     for (const rpc of ['ingest', 'owner_event', 'claim_delivery', 'finish_delivery', 'expire_deliveries']) {
       assert.ok(calls.includes(`greenline_${rpc}`));
     }
@@ -208,7 +245,7 @@ test('startup wires Supabase and Cloud API, persists wamid, and acknowledges rep
 });
 
 test('quote intake, owner editing, fresh approval, Gmail delivery and replay protection', async t => {
-  const { db, workflow, sent, replies, tap, revision } = await setup(t, [{
+  const { db, workflow, sent, prompts, replies, tap, revision } = await setup(t, [{
     ...fixture, id: 'quote-1', threadId: 'thread-1', internetMessageId: '<quote@example.test>',
     subject: 'Quote request', body: 'Could you send me a price for new flooring?',
   }]);
@@ -231,8 +268,11 @@ test('quote intake, owner editing, fresh approval, Gmail delivery and replay pro
   assert.equal(replies.length, 0);
 
   assert.equal(await tap(original, 'Edit', 'owner-edit-1'), 200);
+  await workflow.runCycle();
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0].text, /replacement draft text \(max 400 characters\)/);
   await revision(original, 'owner-too-long', 'x'.repeat(401));
-  await revision(original, 'owner-revision-1', 'Thanks. Could you send the room dimensions?');
+  await revision(prompts[0], 'owner-revision-1', 'Thanks. Could you send the room dimensions?');
   await revision(original, 'owner-revision-1', 'Thanks. Could you send the room dimensions?');
   await tap(original, 'Approve', 'old-approve');
   await workflow.runCycle();

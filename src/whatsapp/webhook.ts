@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { WhatsAppWebhookConfig } from '../config.ts';
 import type { OwnerEvent, OwnerEventResult } from '../workflow/store.ts';
@@ -6,6 +6,7 @@ import { verifyWebhookSignature } from './signature.ts';
 
 const probeActions = ['approve', 'edit', 'reject'] as const;
 type ProbeAction = typeof probeActions[number];
+const draftButton = /^greenline-draft:([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}):(approve|edit|reject)$/;
 
 export const probeButtons = probeActions.map(action => ({
   id: `greenline-probe:${action}`, title: action[0].toUpperCase() + action.slice(1),
@@ -19,7 +20,7 @@ function items(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
-function* readOwnerMessages(payload: unknown, config: WhatsAppWebhookConfig) {
+function* readMessages(payload: unknown, phoneNumberId: string) {
   const root = record(payload);
   if (root.object !== 'whatsapp_business_account') return;
 
@@ -27,11 +28,11 @@ function* readOwnerMessages(payload: unknown, config: WhatsAppWebhookConfig) {
     for (const change of items(record(entry).changes)) {
       const { field, value } = record(change);
       const { metadata, messages } = record(value);
-      if (field !== 'messages' || record(metadata).phone_number_id !== config.phoneNumberId) continue;
+      if (field !== 'messages') continue;
+      const phoneMatch = record(metadata).phone_number_id === phoneNumberId;
 
       for (const message of items(messages)) {
-        const data = record(message);
-        if (data.from === config.ownerId) yield data;
+        yield { message: record(message), phoneMatch };
       }
     }
   }
@@ -46,13 +47,14 @@ function buttonId(message: Record<string, unknown>): string | undefined {
 function ownerEvent(message: Record<string, unknown>, button: string | undefined): OwnerEvent | undefined {
   const messageId = message.id;
   const context = record(message.context).id;
-  if (typeof messageId !== 'string' || !messageId || typeof context !== 'string' || !context) return;
-  if (button) {
-    const match = /^greenline-draft:([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}):(approve|edit|reject)$/.exec(button);
-    if (match) return { messageId, context, action: match[2] as ProbeAction, draftId: match[1] };
+  if (typeof messageId !== 'string' || !messageId) return;
+  const quoted = typeof context === 'string' && context ? context : null;
+  if (button && quoted) {
+    const match = draftButton.exec(button);
+    if (match) return { messageId, context: quoted, action: match[2] as ProbeAction, draftId: match[1] };
   }
   const body = record(message.text).body;
-  if (message.type === 'text' && typeof body === 'string') return { messageId, context, action: 'revision', body };
+  if (message.type === 'text' && typeof body === 'string') return { messageId, context: quoted, action: 'revision', body };
 }
 
 export async function handleWhatsAppWebhook(
@@ -81,11 +83,16 @@ export async function handleWhatsAppWebhook(
     return;
   }
 
+  const requestId = randomUUID();
+  const log = (fields: Record<string, unknown>) =>
+    console.log(JSON.stringify({ event: 'whatsapp.webhook', requestId, ...fields }));
+
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
     if (size > 256 * 1024) {
+      log({ signature: 'unchecked', action: 'payload_too_large', status: 413 });
       res.writeHead(413, { Connection: 'close' }).end();
       return;
     }
@@ -95,6 +102,7 @@ export async function handleWhatsAppWebhook(
   const body = Buffer.concat(chunks, size);
   const signature = req.headers['x-hub-signature-256'];
   if (!verifyWebhookSignature(body, typeof signature === 'string' ? signature : null, config.appSecret).ok) {
+    log({ signature: 'invalid', action: 'rejected', status: 401 });
     res.writeHead(401).end();
     return;
   }
@@ -103,29 +111,57 @@ export async function handleWhatsAppWebhook(
   try {
     payload = JSON.parse(body.toString('utf8'));
   } catch {
+    log({ signature: 'valid', action: 'invalid_json', status: 400 });
     res.writeHead(400).end();
     return;
   }
 
   let deferred = false;
+  let messages = 0;
   const seen = new Set<string>();
-  for (const message of readOwnerMessages(payload, config)) {
+  for (const { message, phoneMatch } of readMessages(payload, config.phoneNumberId)) {
+    messages++;
     const button = buttonId(message);
     const action = probeActions.find(item => button === `greenline-probe:${item}`);
+    const senderMatch = message.from === config.ownerId;
+    const text = message.type === 'text' ? record(message.text).body : null;
+    const quoted = typeof record(message.context).id === 'string';
+    const fields = {
+      senderId: typeof message.from === 'string' && /^\d{7,15}$/.test(message.from) ? `***${message.from.slice(-4)}` : null,
+      senderMatch,
+      phoneMatch,
+      eventType: button ? 'interactive.button_reply' : typeof text === 'string' ? 'text.body' : 'unsupported',
+      buttonId: button && (action || draftButton.test(button)) ? button : undefined,
+      textLength: typeof text === 'string' ? text.length : undefined,
+      quoted,
+    };
+    if (!senderMatch || !phoneMatch) {
+      log({ ...fields, action: 'ignored_sender' });
+      continue;
+    }
     if (action) {
       onProbe(action);
+      log({ ...fields, action: 'probe' });
       continue;
     }
     const event = ownerEvent(message, button);
-    if (!event || !onOwnerEvent || seen.has(event.messageId)) continue;
+    if (!event || !onOwnerEvent || seen.has(event.messageId)) {
+      log({ ...fields, action: event && seen.has(event.messageId) ? 'duplicate_in_delivery' : 'ignored' });
+      continue;
+    }
     seen.add(event.messageId);
     try {
-      if (await onOwnerEvent(event) === 'defer') deferred = true;
+      const result = await onOwnerEvent(event);
+      if (result === 'defer') deferred = true;
+      const recordedAction = event.action === 'edit' ? 'awaiting_edit'
+        : event.action === 'revision' ? 'revision_queued' : event.action;
+      log({ ...fields, requestedAction: event.action, action: result === 'recorded' ? recordedAction : result });
     } catch {
-      console.error('Greenline could not persist a WhatsApp owner event');
+      log({ ...fields, signature: 'valid', action: 'persistence_error', status: 503 });
       res.writeHead(503).end();
       return;
     }
   }
+  log({ signature: 'valid', messages, action: deferred ? 'retry' : 'acknowledged', status: deferred ? 503 : 200 });
   res.writeHead(deferred ? 503 : 200).end();
 }

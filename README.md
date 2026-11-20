@@ -4,7 +4,7 @@ Greenline is a backend-only demo for Gmail triage, owner approval through a Meta
 
 ## Run locally
 
-Install Node.js 24 or newer. The backend has no runtime dependencies. The test suite uses an embedded Postgres engine to exercise both migrations with fictional messages.
+Install Node.js 24 or newer. The backend has no runtime dependencies. The test suite uses an embedded Postgres engine to exercise the migrations with fictional messages.
 
 ```powershell
 npm ci
@@ -18,8 +18,8 @@ Open `http://127.0.0.1:10000/health` to confirm the server is running. The direc
 
 | Workflow | Input and result | Failure behavior |
 |---|---|---|
-| Intake and triage | A normalized Gmail message is saved once and classified as `quote`, `urgent`, or `other`. Rules and fixed draft templates keep the demo free of model charges. | An invalid sender cannot become an email recipient. An urgent message with an invalid sender can still queue an owner SMS. Intake errors are reported. |
-| Review and reply | The review card displays the full recipient, subject, and draft. Approve queues that exact version as a threaded email reply. Edit accepts a quoted reply with up to 400 characters of replacement body and queues another review. Reject closes the version. | The signed webhook accepts events from the configured owner and sandbox sender. It checks the original review message and ignores duplicates, unrelated replies, and decisions for stale versions. |
+| Intake and triage | A normalized Gmail message is saved once and classified as `quote`, `urgent`, or `other`. The configured model can classify it and draft a reply in French or English. | Local urgency rules cannot be downgraded by the model. Provider failures use bilingual templates. An urgent email with an invalid sender can still queue an owner alert. |
+| Review and reply | Approve queues the exact reviewed version. Edit queues a WhatsApp prompt and opens the draft for replacement text of up to 400 characters. The owner can quote the card or prompt, or send a plain message. The replacement is copied into a new version for fresh approval. Reject closes the draft. | The signed webhook checks the sandbox phone number ID and owner. It rejects duplicate revisions, unrelated quoted replies, and decisions for stale versions. |
 | Urgent alert | Urgent triage queues one owner SMS per incoming message. The worker prioritizes it ahead of queued reviews and replies in the poll cycle. | A definitive provider rejection is recorded as failed. An ambiguous or interrupted send is recorded as unknown and requires reconciliation before it can be resent. |
 
 Run `node --test test/workflow.test.ts` for the full simulated demo. It exercises the HTTP webhook, the actual SQL procedures, Gmail MIME generation, and simulated Gmail, WhatsApp, and SMS providers. It requires no provider credentials or network calls outside localhost.
@@ -27,7 +27,7 @@ Run `node --test test/workflow.test.ts` for the full simulated demo. It exercise
 ## Connect the separate Supabase project
 
 1. Create a Free project under the separate Greenline Supabase account.
-2. Run the [foundation migration](supabase/migrations/202611190001_demo_foundation.sql) and then the [workflow migration](supabase/migrations/202611200001_demo_workflows.sql) in that project's SQL editor. If the foundation is already applied, run only the workflow migration.
+2. Apply pending migrations in filename order in that project's SQL editor. For a project with the foundation and workflow migrations already applied, run only [the edit prompt migration](supabase/migrations/202611200002_whatsapp_edit_prompts.sql).
 3. In the local `.env`, set `SUPABASE_URL` to the project URL and `SUPABASE_SECRET_KEY` to its server secret key. Restart the backend. Keep `.env` out of Git.
 4. Check `http://127.0.0.1:3000/ready` for HTTP 200 and `{"supabase":"ok"}`.
 
@@ -42,7 +42,22 @@ Run `node --test test/workflow.test.ts` for the full simulated demo. It exercise
    npm run whatsapp:review
    ```
 
-   The command saves a fictional quote and queues a review. Allow up to one poll interval for the card to arrive. Tap **Edit** and quote the original card with your replacement text, or tap **Approve** or **Reject**. The synthetic quote is permanently blocked from Gmail delivery. To test the WhatsApp transport alone, use `npm run whatsapp:probe`.
+   The command saves a fictional quote and queues a review. Allow up to one poll interval for the card to arrive. Tap **Edit**, wait for the confirmation, then send your replacement text. A plain message targets the most recent Edit tap. To edit a specific awaiting draft, swipe-reply to its original card or prompt. The worker wakes after a recorded owner action to send the prompt or **Draft v2**. The synthetic quote is blocked from Gmail delivery. To test the WhatsApp transport alone, use `npm run whatsapp:probe`.
+
+   Filter Render Logs for `whatsapp.webhook`. Each delivery logs the signature result and request ID. Message entries show the masked sender, match result, event type, recognized Greenline button ID or text length, and action such as `awaiting_edit` or `revision_queued`. Logs omit tokens, signatures, full phone numbers, and message text.
+
+## Drafting provider
+
+| Setting | Default or behavior |
+|---|---|
+| `LLM_PROVIDER` | Blank selects `gemini` with `GEMINI_API_KEY`, `anthropic` with only `ANTHROPIC_API_KEY`, or `stub` with neither. Set it explicitly to choose a provider. |
+| `GEMINI_API_KEY` | Required for Gemini. |
+| `GEMINI_MODEL` | `gemini-4-hydrogen` |
+| `GEMINI_FALLBACK_MODEL` | `gemini-3.5-flash-lite`. Attempted once after HTTP 429 or 5xx. |
+| `ANTHROPIC_API_KEY` | Required for Anthropic. |
+| `ANTHROPIC_MODEL` | `claude-sonnet-4-5` |
+
+The live provider receives a bounded subject and body for classification and initial drafting. Use only fictional messages for the demo. The adapter accepts a validated JSON response, with an eight-second deadline per request. Invalid output, timeouts, and other provider errors use deterministic French or English templates. Owner edits store the replacement text as written and do not call the model. A live key must have access to the configured model IDs.
 
 ## Live integration phase
 

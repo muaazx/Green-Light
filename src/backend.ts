@@ -1,7 +1,8 @@
 import { createApp } from './app.ts';
 import type { loadConfig } from './config.ts';
+import { createDraftingProvider } from './llm/provider.ts';
 import { supabaseWorkflowRpc } from './supabase.ts';
-import { whatsappReviewSender } from './whatsapp/cloud.ts';
+import { createWhatsAppSender } from './whatsapp/cloud.ts';
 import { workflowStore } from './workflow/store.ts';
 import { createWorkflow, type WorkflowIssue, type WorkflowProviders } from './workflow/workflow.ts';
 
@@ -22,23 +23,42 @@ export function createBackend(
   }
 
   const store = workflowStore(supabaseWorkflowRpc(config.supabase, transport));
-  const sendReview = config.whatsappSend && whatsappReviewSender(config.whatsappSend, transport);
-  const workflow = createWorkflow(store, { sendReview, ...providers }, reportIssue);
-  const server = createApp(config, transport, undefined, workflow);
-  if (!sendReview && !providers) return server;
+  const whatsapp = config.whatsappSend && createWhatsAppSender(config.whatsappSend, transport);
+  const workflow = createWorkflow(store, { ...whatsapp, ...providers }, reportIssue, createDraftingProvider(config.llm, transport));
+  let timer: NodeJS.Timeout | undefined;
+  let running = false;
+  let polling = false;
+  let wakeRequested = false;
+
+  function schedulePoll() {
+    clearTimeout(timer);
+    timer = setTimeout(poll, wakeRequested ? 0 : pollIntervalMs);
+    wakeRequested = false;
+  }
+
+  const server = createApp(config, transport, undefined, {
+    async handleOwnerEvent(event) {
+      const result = await workflow.handleOwnerEvent(event);
+      if (running && result === 'recorded') {
+        wakeRequested = true;
+        if (!polling) schedulePoll();
+      }
+      return result;
+    },
+  });
+  if (!whatsapp && !providers) return server;
   if (!Number.isFinite(pollIntervalMs) || pollIntervalMs < 1000) {
     throw new Error('Greenline polling interval must be at least one second');
   }
-  let timer: NodeJS.Timeout | undefined;
-  let running = false;
-
   async function poll() {
+    polling = true;
     try {
       await workflow.runCycle();
     } catch {
       console.error('Greenline worker cycle failed');
     } finally {
-      if (running) timer = setTimeout(poll, pollIntervalMs);
+      polling = false;
+      if (running) schedulePoll();
     }
   }
 

@@ -10,17 +10,17 @@ export interface IncomingEmail {
 
 export type Category = 'quote' | 'urgent' | 'other';
 export type Decision = 'approve' | 'edit' | 'reject';
-export type OwnerEvent = { messageId: string; context: string } & (
-  | { action: Decision; draftId: string }
-  | { action: 'revision'; body: string }
+export type OwnerEvent = { messageId: string } & (
+  | { action: Decision; draftId: string; context: string }
+  | { action: 'revision'; body: string; context: string | null }
 );
 export type OwnerEventResult = 'recorded' | 'ignored' | 'defer';
 export type DraftContent = { subject: string; body: string };
 export type Draft = DraftContent & { id: string; version: number; recipient: string };
-export type DeliveryKind = 'draft_review' | 'email_reply' | 'urgent_sms';
+export type DeliveryKind = 'draft_review' | 'email_reply' | 'urgent_sms' | 'edit_prompt';
 export type DeliveryJob = { id: string; startedAt: string; threadId: string; internetMessageId: string | null } & (
   | { kind: 'urgent_sms'; draft: null }
-  | { kind: 'draft_review' | 'email_reply'; draft: Draft }
+  | { kind: 'draft_review' | 'email_reply' | 'edit_prompt'; draft: Draft }
 );
 export type DeliveryResult = { status: 'sent'; providerId: string } | { status: 'failed' | 'unknown' };
 export type ExpiredDelivery = { id: string; kind: DeliveryKind };
@@ -28,7 +28,7 @@ export type ExpiredDelivery = { id: string; kind: DeliveryKind };
 interface WorkflowProcedures {
   greenline_ingest: { args: { p_email: IncomingEmail; p_category: Category; p_draft: DraftContent | null }; result: boolean };
   greenline_owner_event: {
-    args: { p_message_id: string; p_context: string; p_action: OwnerEvent['action']; p_draft: string | null; p_body: string | null };
+    args: { p_message_id: string; p_context: string | null; p_action: OwnerEvent['action']; p_draft: string | null; p_body: string | null };
     result: OwnerEventResult;
   };
   greenline_claim_delivery: { args: Record<string, never>; result: DeliveryJob | null };

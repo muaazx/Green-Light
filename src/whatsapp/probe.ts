@@ -1,9 +1,9 @@
 import { loadWhatsAppSendConfig } from '../config.ts';
-import { whatsappReviewSender } from './cloud.ts';
+import { createWhatsAppSender } from './cloud.ts';
 import { probeButtons } from './webhook.ts';
 
 async function sendProbe() {
-  const sendReview = whatsappReviewSender(loadWhatsAppSendConfig(process.env));
+  const { sendReview } = createWhatsAppSender(loadWhatsAppSendConfig(process.env));
   await sendReview({
     text: 'Greenline sandbox test. Tap a button to verify the connection.',
     buttons: probeButtons,

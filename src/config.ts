@@ -1,3 +1,5 @@
+import { loadLlmConfig } from './llm/provider.ts';
+
 export interface WhatsAppWebhookConfig {
   appSecret: string;
   verifyToken: string;
@@ -60,6 +62,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   return {
     host: env.HOST?.trim() || '127.0.0.1',
     port,
+    llm: loadLlmConfig(env),
     supabase: url && secretKey ? { url, secretKey } : undefined,
     whatsapp,
     whatsappSend: whatsapp && env.WHATSAPP_ACCESS_TOKEN?.trim() ? loadWhatsAppSendConfig(env) : undefined,

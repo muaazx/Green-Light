@@ -1,10 +1,10 @@
 import type { WhatsAppSendConfig } from '../config.ts';
 import { DeliveryRejected, type ReviewCard } from '../workflow/workflow.ts';
 
-export function whatsappReviewSender(config: WhatsAppSendConfig, transport = fetch) {
+export function createWhatsAppSender(config: WhatsAppSendConfig, transport = fetch) {
   const url = `https://graph.facebook.com/${config.graphVersion}/${config.phoneNumberId}/messages`;
 
-  return async (card: ReviewCard): Promise<string> => {
+  async function sendMessage(message: object): Promise<string> {
     const response = await transport(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.accessToken}` },
@@ -12,12 +12,7 @@ export function whatsappReviewSender(config: WhatsAppSendConfig, transport = fet
         messaging_product: 'whatsapp',
         recipient_type: 'individual',
         to: config.ownerId,
-        type: 'interactive',
-        interactive: {
-          type: 'button',
-          body: { text: card.text },
-          action: { buttons: card.buttons.map(reply => ({ type: 'reply', reply })) },
-        },
+        ...message,
       }),
       redirect: 'error',
       signal: AbortSignal.timeout(10000),
@@ -39,5 +34,17 @@ export function whatsappReviewSender(config: WhatsAppSendConfig, transport = fet
       throw new Error('Meta response did not include a WhatsApp message ID');
     }
     return messageId;
+  }
+
+  return {
+    sendReview: (card: ReviewCard) => sendMessage({
+      type: 'interactive',
+      interactive: {
+        type: 'button',
+        body: { text: card.text },
+        action: { buttons: card.buttons.map(reply => ({ type: 'reply', reply })) },
+      },
+    }),
+    sendEditPrompt: (text: string) => sendMessage({ type: 'text', text: { body: text } }),
   };
 }

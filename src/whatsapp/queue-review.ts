@@ -1,14 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { loadConfig } from '../config.ts';
+import { createDraftingProvider } from '../llm/provider.ts';
 import { supabaseWorkflowRpc } from '../supabase.ts';
 import { workflowStore } from '../workflow/store.ts';
 import { createWorkflow, testReviewThreadPrefix } from '../workflow/workflow.ts';
 
 try {
-  const { supabase } = loadConfig();
+  const { supabase, llm } = loadConfig();
   if (!supabase) throw new Error('Configure SUPABASE_URL and SUPABASE_SECRET_KEY before queuing a review');
 
-  const workflow = createWorkflow(workflowStore(supabaseWorkflowRpc(supabase)), {});
+  const workflow = createWorkflow(workflowStore(supabaseWorkflowRpc(supabase)), {}, undefined, createDraftingProvider(llm));
   const id = testReviewThreadPrefix + randomUUID();
   const created = await workflow.ingest({
     id,

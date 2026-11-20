@@ -1,5 +1,6 @@
 import { gmailRawMessage } from '../email/gmail-message.ts';
-import { prepareEmail } from './triage.ts';
+import { stubDrafter, type DraftingProvider } from '../llm/provider.ts';
+import { deterministicDraftBody, prepareEmail } from './triage.ts';
 import type {
   Decision, DeliveryJob, DeliveryKind, DeliveryResult, Draft, IncomingEmail,
   OwnerEvent, OwnerEventResult, WorkflowStore,
@@ -15,12 +16,14 @@ export interface WorkflowProviders {
   readInbox?(): Promise<IncomingEmail[]>;
   mailboxAddress?: string;
   sendReview?(card: ReviewCard, deliveryId: string): Promise<string>;
+  sendEditPrompt?(text: string, deliveryId: string): Promise<string>;
   sendReply?(message: { threadId: string; raw: string }, deliveryId: string): Promise<string>;
   sendUrgentSms?(text: string, deliveryId: string): Promise<string>;
 }
 
 export type WorkflowIssue =
   | { step: 'inbox' | 'ingest' | 'queue' }
+  | { step: 'drafting'; provider: DraftingProvider['name'] }
   | { step: 'delivery'; kind: DeliveryKind; id: string; status: 'failed' | 'unknown' };
 
 // Use this only when the provider definitively did not accept the request.
@@ -44,9 +47,29 @@ export function createWorkflow(
   store: WorkflowStore,
   providers: WorkflowProviders,
   reportIssue: (issue: WorkflowIssue) => void = issue => console.error('Greenline workflow issue', issue),
+  drafter: DraftingProvider = stubDrafter,
 ) {
   async function ingest(input: IncomingEmail) {
-    const { email, category, draft } = prepareEmail(input);
+    const prepared = prepareEmail(input);
+    const { email, language } = prepared;
+    let { category, draft } = prepared;
+    if (draft && drafter.name !== 'stub') {
+      try {
+        const suggested = await drafter.draft({
+          subject: email.subject, body: email.body,
+          fallback: { category, language, body: draft.body },
+        });
+        if (category !== 'urgent' || suggested.category === 'urgent') {
+          category = suggested.category;
+          const body = language === 'fr' && suggested.language !== 'fr'
+            ? deterministicDraftBody(language, category)
+            : suggested.body;
+          draft = { ...draft, body };
+        }
+      } catch {
+        reportIssue({ step: 'drafting', provider: drafter.name });
+      }
+    }
     return store.ingest(email, category, draft);
   }
 
@@ -58,6 +81,13 @@ export function createWorkflow(
   }
 
   async function deliver(job: DeliveryJob): Promise<string> {
+    if (job.kind === 'edit_prompt') {
+      if (!providers.sendEditPrompt) throw new DeliveryRejected('WhatsApp edit prompt provider is disabled');
+      return providers.sendEditPrompt(
+        'Reply with your replacement draft text (max 400 characters). You can quote this prompt or the original draft card.',
+        job.id,
+      );
+    }
     if (job.kind === 'urgent_sms') {
       if (!providers.sendUrgentSms) throw new DeliveryRejected('Urgent SMS provider is disabled');
       return providers.sendUrgentSms(urgentAlert, job.id);

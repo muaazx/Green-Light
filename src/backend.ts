@@ -44,7 +44,7 @@ export function createBackend(
   const server = createApp(config, transport, undefined, {
     async handleOwnerEvent(event) {
       const result = await workflow.handleOwnerEvent(event);
-      if (running && result === 'recorded') {
+      if (running && (result === 'recorded' || result === 'already_approved' || result === 'already_rejected')) {
         wakeRequested = true;
         if (!polling) schedulePoll();
       }

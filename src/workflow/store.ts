@@ -14,13 +14,14 @@ export type OwnerEvent = { messageId: string } & (
   | { action: Decision; draftId: string; context: string }
   | { action: 'revision'; body: string; context: string | null }
 );
-export type OwnerEventResult = 'recorded' | 'ignored' | 'defer';
+export type OwnerEventResult = 'recorded' | 'ignored' | 'defer' | 'already_approved' | 'already_rejected';
 export type DraftContent = { subject: string; body: string };
 export type Draft = DraftContent & { id: string; version: number; recipient: string };
-export type DeliveryKind = 'draft_review' | 'email_reply' | 'urgent_sms' | 'edit_prompt';
+export type DeliveryKind = 'draft_review' | 'email_reply' | 'urgent_sms' | 'edit_prompt' | 'owner_receipt';
 export type DeliveryJob = { id: string; startedAt: string; threadId: string; internetMessageId: string | null } & (
   | { kind: 'urgent_sms'; draft: null }
   | { kind: 'draft_review' | 'email_reply' | 'edit_prompt'; draft: Draft }
+  | { kind: 'owner_receipt'; draft: Draft; receiptText: string }
 );
 export type DeliveryResult = { status: 'sent'; providerId: string } | { status: 'failed' | 'unknown' };
 export type ExpiredDelivery = { id: string; kind: DeliveryKind };
@@ -31,7 +32,7 @@ interface WorkflowProcedures {
     args: { p_message_id: string; p_context: string | null; p_action: OwnerEvent['action']; p_draft: string | null; p_body: string | null };
     result: OwnerEventResult;
   };
-  greenline_claim_delivery: { args: Record<string, never>; result: DeliveryJob | null };
+  greenline_claim_delivery: { args: { p_include_receipts: boolean }; result: DeliveryJob | null };
   greenline_finish_delivery: {
     args: { p_id: string; p_status: DeliveryResult['status']; p_provider_id: string | null };
     result: boolean;
@@ -54,7 +55,7 @@ export function workflowStore(rpc: WorkflowRpc) {
       p_draft: event.action === 'revision' ? null : event.draftId,
       p_body: event.action === 'revision' ? event.body : null,
     }),
-    claimDelivery: () => rpc('greenline_claim_delivery', {}),
+    claimDelivery: () => rpc('greenline_claim_delivery', { p_include_receipts: true }),
     finishDelivery: (id: string, result: DeliveryResult) => rpc('greenline_finish_delivery', {
       p_id: id, p_status: result.status, p_provider_id: result.status === 'sent' ? result.providerId : null,
     }),

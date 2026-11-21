@@ -25,7 +25,7 @@ async function localDatabase(t: TestContext) {
   const db = new PGlite();
   t.after(() => db.close());
   await db.exec('create role anon; create role authenticated; create role service_role bypassrls');
-  for (const migration of ['202611190001_demo_foundation', '202611200001_demo_workflows', '202611200002_whatsapp_edit_prompts']) {
+  for (const migration of ['202611190001_demo_foundation', '202611200001_demo_workflows', '202611200002_whatsapp_edit_prompts', '202611210003_whatsapp_owner_receipts']) {
     const sql = await readFile(new URL(`../supabase/migrations/${migration}.sql`, import.meta.url), 'utf8');
     await db.exec(sql);
   }
@@ -48,10 +48,11 @@ async function localDatabase(t: TestContext) {
   return { db, supabase, transport };
 }
 
-async function setup(t: TestContext, fixtures: IncomingEmail[], rejectSms?: Error) {
+async function setup(t: TestContext, fixtures: IncomingEmail[], rejectSms?: Error, rejectEmail?: Error) {
   const { db, supabase, transport } = await localDatabase(t);
   const sent: { id: string; card: ReviewCard }[] = [];
   const prompts: { id: string; text: string }[] = [];
+  const receipts: string[] = [];
   const replies: { threadId: string; raw: string }[] = [];
   const order: string[] = [];
   const issues: WorkflowIssue[] = [];
@@ -72,7 +73,12 @@ async function setup(t: TestContext, fixtures: IncomingEmail[], rejectSms?: Erro
     async sendReply(message) {
       replies.push(message);
       order.push('email');
+      if (rejectEmail) throw rejectEmail;
       return `gmail-reply-${replies.length}`;
+    },
+    async sendReceipt(text) {
+      receipts.push(text);
+      return `wamid.receipt-${receipts.length}`;
     },
     async sendUrgentSms() {
       order.push('sms');
@@ -120,7 +126,7 @@ async function setup(t: TestContext, fixtures: IncomingEmail[], rejectSms?: Erro
     return webhook({ id, type: 'text', context: { id: quoted.id }, text: { body } });
   }
 
-  return { db, workflow, sent, prompts, replies, order, issues, tap, revision };
+  return { db, workflow, sent, prompts, replies, receipts, order, issues, tap, revision };
 }
 
 test('Cloud API sends one edit prompt and one Draft v2 after an unquoted owner reply', async t => {
@@ -245,7 +251,7 @@ test('Cloud API sends one edit prompt and one Draft v2 after an unquoted owner r
 });
 
 test('quote intake, owner editing, fresh approval, Gmail delivery and replay protection', async t => {
-  const { db, workflow, sent, prompts, replies, tap, revision } = await setup(t, [{
+  const { db, workflow, sent, prompts, replies, receipts, tap, revision } = await setup(t, [{
     ...fixture, id: 'quote-1', threadId: 'thread-1', internetMessageId: '<quote@example.test>',
     subject: 'Quote request', body: 'Could you send me a price for new flooring?',
   }]);
@@ -288,6 +294,12 @@ test('quote intake, owner editing, fresh approval, Gmail delivery and replay pro
   await workflow.runCycle();
   await workflow.runCycle();
   assert.equal(replies.length, 1);
+  assert.deepEqual(receipts.slice().sort(), [
+    'Sent reply to client@example.test (Re: Quote request).',
+    'This draft was already approved.',
+  ]);
+  assert.deepEqual((await db.query("select status, provider_message_id from public.delivery_jobs where kind = 'email_reply'")).rows,
+    [{ status: 'sent', provider_message_id: 'gmail-reply-1' }]);
   assert.equal(replies[0].threadId, 'thread-1');
   const [header, body] = Buffer.from(replies[0].raw, 'base64url').toString().split('\r\n\r\n');
   assert.match(header, /To: client@example.test/);
@@ -298,7 +310,7 @@ test('quote intake, owner editing, fresh approval, Gmail delivery and replay pro
 });
 
 test('water leak alerts the owner once before review and rejection sends no client reply', async t => {
-  const { db, workflow, sent, replies, tap, order } = await setup(t, [{
+  const { db, workflow, sent, replies, receipts, tap, order } = await setup(t, [{
     ...fixture, id: 'other-1', threadId: 'thread-2', subject: 'Thanks for your time', body: 'I appreciate the visit.',
   }, {
     ...fixture, id: 'urgent-1', threadId: 'thread-3', subject: 'Quote for a water leak',
@@ -310,10 +322,16 @@ test('water leak alerts the owner once before review and rejection sends no clie
   const urgent = sent.find(review => review.card.text.includes('Quote for a water leak'));
   assert.ok(urgent);
   await tap(urgent, 'Reject', 'owner-reject');
+  await tap(urgent, 'Reject', 'owner-reject');
+  await tap(urgent, 'Approve', 'approve-after-rejection');
   await tap(urgent, 'Approve', 'approve-after-rejection');
   await workflow.runCycle();
   assert.deepEqual(order, ['sms', 'review', 'review']);
   assert.equal(replies.length, 0);
+  assert.deepEqual(receipts, [
+    'Draft discarded (client@example.test — Re: Quote for a water leak).',
+    'This draft was already rejected.',
+  ]);
   const other = sent.find(review => review.card.text.includes('Thanks for your time'));
   assert.ok(other);
   await tap(other, 'Approve', 'other-approved');
@@ -322,6 +340,20 @@ test('water leak alerts the owner once before review and rejection sends no clie
   assert.equal(replies[0].threadId, 'thread-2');
   const result = await db.query('select category from public.incoming_emails order by gmail_message_id');
   assert.deepEqual(result.rows, [{ category: 'other' }, { category: 'urgent' }]);
+});
+
+test('a definitive Gmail rejection queues exactly one failure receipt', async t => {
+  const { db, workflow, sent, replies, receipts, tap } = await setup(t, [{
+    ...fixture, id: 'failed-reply', threadId: 'failed-thread', subject: 'Repair inquiry', body: 'Could you help?',
+  }], undefined, new DeliveryRejected('Gmail rejected the reply'));
+  await workflow.runCycle();
+  await tap(sent[0], 'Approve', 'failed-reply-approval');
+  await workflow.runCycle();
+  await tap(sent[0], 'Approve', 'failed-reply-approval');
+  await workflow.runCycle();
+  assert.equal(replies.length, 1);
+  assert.deepEqual(receipts, ['Failed to send reply to client@example.test (Re: Repair inquiry). Check Render logs.']);
+  assert.deepEqual((await db.query("select status from public.delivery_jobs where kind = 'email_reply'")).rows, [{ status: 'failed' }]);
 });
 
 test('invalid reply address still permits an alert, and an interrupted send is never resent', async t => {

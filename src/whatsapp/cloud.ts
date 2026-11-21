@@ -36,6 +36,7 @@ export function createWhatsAppSender(config: WhatsAppSendConfig, transport = fet
     return messageId;
   }
 
+  const sendText = (text: string) => sendMessage({ type: 'text', text: { body: text } });
   return {
     sendReview: (card: ReviewCard) => sendMessage({
       type: 'interactive',
@@ -45,6 +46,7 @@ export function createWhatsAppSender(config: WhatsAppSendConfig, transport = fet
         action: { buttons: card.buttons.map(reply => ({ type: 'reply', reply })) },
       },
     }),
-    sendEditPrompt: (text: string) => sendMessage({ type: 'text', text: { body: text } }),
+    sendEditPrompt: sendText,
+    sendReceipt: sendText,
   };
 }

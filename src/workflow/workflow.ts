@@ -18,6 +18,7 @@ export interface WorkflowProviders {
   mailboxAddress?: string;
   sendReview?(card: ReviewCard, deliveryId: string): Promise<string>;
   sendEditPrompt?(text: string, deliveryId: string): Promise<string>;
+  sendReceipt?(text: string, deliveryId: string): Promise<string>;
   sendReply?(message: { threadId: string; raw: string; internetMessageId?: string }, deliveryId: string): Promise<string>;
   sendUrgentSms?(text: string, deliveryId: string): Promise<string>;
 }
@@ -83,6 +84,10 @@ export function createWorkflow(
   }
 
   async function deliver(job: DeliveryJob): Promise<string> {
+    if (job.kind === 'owner_receipt') {
+      if (!providers.sendReceipt) throw new DeliveryRejected('WhatsApp receipt provider is disabled');
+      return providers.sendReceipt(job.receiptText, job.id);
+    }
     if (job.kind === 'edit_prompt') {
       if (!providers.sendEditPrompt) throw new DeliveryRejected('WhatsApp edit prompt provider is disabled');
       return providers.sendEditPrompt(

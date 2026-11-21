@@ -56,6 +56,8 @@ With WhatsApp configured, the worker polls unread inbox mail, skips automated or
 
 The Gmail poller checks up to five unread Primary Inbox messages per tick. It uses a two-minute overlap in the Gmail query and discards messages whose Gmail timestamp predates the connection cutoff. The [poll-window migration](supabase/migrations/202611210002_gmail_poll_window.sql) initializes that cutoff for existing connections. Reauthorizing resets it, while token refresh preserves it. Filtered automated messages stay unread and their IDs are recorded by mailbox.
 
+Greenline queues an owner-only WhatsApp receipt after Gmail confirms a reply, a reply definitively fails, or a draft is rejected. A fresh tap on an already approved or rejected draft reports its recorded decision. Applying the [receipt migration](supabase/migrations/202611210003_whatsapp_owner_receipts.sql) enables these messages.
+
 ## Drafting provider
 
 | Setting | Default or behavior |

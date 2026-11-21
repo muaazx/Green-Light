@@ -27,7 +27,7 @@ export function validateBusinessMessage(payload:EmailPayload){
  bareEmail(payload.to);if(payload.replyTo)bareEmail(payload.replyTo);
  if(!payload.subject||payload.subject.length>500||/[\u0000-\u001f\u007f]/.test(payload.subject)||typeof payload.text!=='string'||payload.text.length>100_000||
   payload.html!==undefined&&(typeof payload.html!=='string'||payload.html.length>200_000))throw Error('INVALID_EMAIL_CONTENT');
- if(payload.headers&&Object.entries(payload.headers).some(([name,value])=>name!=='In-Reply-To'||typeof value!=='string'||/[\u0000-\u001f\u007f]/.test(value)||value.length>500))throw Error('INVALID_EMAIL_HEADERS');
+ if(payload.headers&&Object.entries(payload.headers).some(([name,value])=>!['In-Reply-To','References'].includes(name)||typeof value!=='string'||/[\u0000-\u001f\u007f]/.test(value)||value.length>500))throw Error('INVALID_EMAIL_HEADERS');
  if((payload.attachments?.length??0)>10||(payload.attachments??[]).some(a=>!Buffer.isBuffer(a.content)||!a.filename||a.filename.length>200||Buffer.byteLength(a.filename)>180||/[\u0000-\u001f\u007f]/.test(a.filename))||
   (payload.attachments??[]).reduce((total,a)=>total+a.content.length,0)>18*1024*1024)throw Error('INVALID_EMAIL_ATTACHMENTS');
 }
@@ -48,6 +48,6 @@ export function gmailRawMessage(from:string,payload:EmailPayload,key:string,crea
   body+='\r\n--'+mixed+'--';
  }
  const headers=['From: '+bareEmail(from),'To: '+bareEmail(payload.to),'Subject: '+encoded(payload.subject),'Date: '+createdAt.toUTCString(),'Message-ID: <'+id+'@greenline.example>','MIME-Version: 1.0',
-  ...(payload.replyTo?['Reply-To: '+bareEmail(payload.replyTo)]:[]),...(payload.headers?.['In-Reply-To']?['In-Reply-To: '+payload.headers['In-Reply-To']]:[])];
+  ...(payload.replyTo?['Reply-To: '+bareEmail(payload.replyTo)]:[]),...Object.entries(payload.headers ?? {}).map(([name,value])=>name+': '+value)];
  return Buffer.from(headers.join('\r\n')+'\r\n'+body+'\r\n').toString('base64url');
 }

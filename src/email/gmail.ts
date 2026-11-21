@@ -1,0 +1,194 @@
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import type { SupabaseConfig } from '../supabase.ts';
+import { DeliveryRejected, type WorkflowProviders } from '../workflow/workflow.ts';
+import { bareEmail } from './gmail-message.ts';
+import { googleTokens, type GmailConnection, type GmailConnections, type GoogleConfig } from './google-oauth.ts';
+
+export function gmailDatabase(config: SupabaseConfig, secret: string, transport = fetch) {
+  const key = createHash('sha256').update('greenline:gmail:credentials\0' + secret).digest();
+  async function request(table: string, query: Record<string, string>, method = 'GET', body?: object) {
+    const url = new URL('/rest/v1/' + table, config.url);
+    url.search = new URLSearchParams(query).toString();
+    const response = await transport(url, {
+      method, redirect: 'error', signal: AbortSignal.timeout(8000),
+      headers: {
+        apikey: config.secretKey, 'Content-Type': 'application/json',
+        Prefer: method === 'POST' ? 'resolution=merge-duplicates,return=minimal' : 'return=representation',
+      },
+      body: body && JSON.stringify(body),
+    });
+    if (!response.ok) throw new Error('Gmail storage request failed');
+    return response.status === 204 || method === 'POST' ? [] : response.json();
+  }
+  const connections: GmailConnections = {
+    async read() {
+      const [row] = await request('gmail_connection', { id: 'eq.1', select: 'email,credentials,expires_at' });
+      if (!row) return null;
+      const [iv, tag, encrypted] = row.credentials.split('.').map((part: string) => Buffer.from(part, 'base64url'));
+      const decipher = createDecipheriv('aes-256-gcm', key, iv);
+      decipher.setAuthTag(tag);
+      const tokens = JSON.parse(Buffer.concat([decipher.update(encrypted), decipher.final()]).toString('utf8'));
+      return { ...tokens, email: row.email, expiresAt: row.expires_at, sealed: row.credentials };
+    },
+    async save(connection, previousSeal) {
+      const iv = randomBytes(12);
+      const cipher = createCipheriv('aes-256-gcm', key, iv);
+      const encrypted = Buffer.concat([cipher.update(JSON.stringify({
+        accessToken: connection.accessToken, refreshToken: connection.refreshToken,
+      })), cipher.final()]);
+      const credentials = [iv, cipher.getAuthTag(), encrypted].map(part => part.toString('base64url')).join('.');
+      const row = { id: 1, email: connection.email, credentials, expires_at: connection.expiresAt };
+      if (!previousSeal) {
+        await request('gmail_connection', { on_conflict: 'id' }, 'POST', row);
+        return;
+      }
+      const rows = await request('gmail_connection', { id: 'eq.1', credentials: 'eq.' + previousSeal }, 'PATCH', row);
+      if (rows.length !== 1) throw new Error('Gmail authorization changed during refresh');
+    },
+  };
+  return {
+    connections,
+    async seen(id: string) {
+      return (await request('incoming_emails', { gmail_message_id: 'eq.' + id, select: 'id', limit: '1' })).length > 0;
+    },
+  };
+}
+
+type GmailPart = {
+  mimeType?: string;
+  filename?: string;
+  headers?: { name: string; value: string }[];
+  body?: { data?: string; attachmentId?: string };
+  parts?: GmailPart[];
+};
+
+function header(part: GmailPart, name: string) {
+  return part.headers?.find(header => header.name.toLowerCase() === name)?.value ?? '';
+}
+
+function plainPart(part: GmailPart): GmailPart | undefined {
+  if (part.filename) return;
+  if (part.mimeType === 'text/plain') return part;
+  if (part.mimeType?.startsWith('multipart/')) {
+    for (const child of part.parts ?? []) {
+      const plain = plainPart(child);
+      if (plain) return plain;
+    }
+  }
+}
+
+export function createGmailProvider(config: GoogleConfig, db: ReturnType<typeof gmailDatabase>, transport = fetch): WorkflowProviders {
+  let refreshing: Promise<GmailConnection> | undefined;
+  async function connection(rejectedToken?: string) {
+    const current = await db.connections.read();
+    if (!current || current.email !== config.email) return null;
+    if (Date.parse(current.expiresAt) > Date.now() + 60000 && current.accessToken !== rejectedToken) return current;
+    refreshing ??= (async () => {
+      const tokens = await googleTokens(config, {
+        grant_type: 'refresh_token', refresh_token: current.refreshToken,
+      }, transport, current.refreshToken);
+      const updated = { ...tokens, email: current.email };
+      await db.connections.save(updated, current.sealed);
+      return updated;
+    })().finally(() => { refreshing = undefined; });
+    return refreshing;
+  }
+
+  async function call(path: string, initial: GmailConnection, body?: object) {
+    const request = (token: string) => transport('https://gmail.googleapis.com/gmail/v1/users/me/' + path, {
+      method: body ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(12000),
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: body && JSON.stringify(body),
+    });
+    let response = await request(initial.accessToken);
+    if (response.status === 401) {
+      await response.body?.cancel();
+      const updated = await connection(initial.accessToken);
+      if (!updated) throw new Error('Gmail is disconnected');
+      Object.assign(initial, updated);
+      response = await request(updated.accessToken);
+    }
+    if (!response.ok) {
+      if (path === 'messages/send' && [400, 401, 403, 404, 429].includes(response.status)) {
+        throw new DeliveryRejected('Gmail rejected the reply');
+      }
+      throw new Error('Gmail API request failed');
+    }
+    return response.json();
+  }
+
+  const markRead = (id: string, connected: GmailConnection) =>
+    call(`messages/${encodeURIComponent(id)}/modify`, connected, { removeLabelIds: ['UNREAD'] });
+  let cursor: string | undefined;
+  return {
+    mailboxAddress: config.email,
+    async readInbox() {
+      const connected = await connection();
+      if (!connected) return [];
+      const params = new URLSearchParams({ maxResults: '20' });
+      params.append('labelIds', 'INBOX');
+      params.append('labelIds', 'UNREAD');
+      if (cursor) params.set('pageToken', cursor);
+      let list;
+      try {
+        list = await call('messages?' + params, connected);
+      } catch (error) {
+        cursor = undefined;
+        throw error;
+      }
+      const emails = [];
+      for (const item of list.messages ?? []) {
+        if (typeof item?.id !== 'string' || !item.id) continue;
+        try {
+          if (await db.seen(item.id)) {
+            await markRead(item.id, connected);
+            continue;
+          }
+          const path = `messages/${encodeURIComponent(item.id)}`;
+          const message = await call(path + '?format=full', connected);
+          const part: GmailPart | undefined = message.payload;
+          if (!part) continue;
+          const sender = header(part, 'from');
+          let address: string;
+          try { address = bareEmail(sender); } catch { continue; }
+          if (address === connected.email || message.labelIds?.includes('SENT') ||
+              /^(?:no[._-]?reply|do[._-]?not[._-]?reply|mailer[._-]?daemon|postmaster)(?:[+._-]|@)/i.test(address) ||
+              /^(?:auto-generated|auto-replied)\b/i.test(header(part, 'auto-submitted')) ||
+              /\b(?:bulk|list|junk)\b/i.test(header(part, 'precedence')) || header(part, 'return-path').trim() === '<>') continue;
+          const plain = plainPart(part);
+          const attachment = plain?.body?.attachmentId;
+          const data = plain?.body?.data || (attachment && (await call(path + '/attachments/' + encodeURIComponent(attachment), connected)).data);
+          const charset = /charset\s*=\s*["']?([^;"'\s]+)/i.exec(plain ? header(plain, 'content-type') : '')?.[1];
+          let decoder = new TextDecoder();
+          if (charset) {
+            try { decoder = new TextDecoder(charset); } catch { /* Fall back to UTF-8. */ }
+          }
+          const body = typeof data === 'string' ? decoder.decode(Buffer.from(data, 'base64url')) : '';
+          const receivedAt = new Date(Number(message.internalDate));
+          if (!body.trim() || typeof message.threadId !== 'string' || !Number.isFinite(receivedAt.valueOf())) continue;
+          emails.push({
+            id: item.id, threadId: message.threadId, sender, subject: header(part, 'subject'),
+            internetMessageId: header(part, 'message-id'), body: body.replaceAll('\u0000', '').slice(0, 100000),
+            receivedAt: receivedAt.toISOString(),
+          });
+        } catch {
+          console.error('Greenline could not read a Gmail inbox message');
+        }
+      }
+      cursor = typeof list.nextPageToken === 'string' ? list.nextPageToken : undefined;
+      return emails;
+    },
+    async markRead(id) {
+      const connected = await connection();
+      if (connected) await markRead(id, connected);
+    },
+    async sendReply({ threadId, raw, internetMessageId }) {
+      if (!internetMessageId) throw new DeliveryRejected('Gmail reply requires an original Message-ID');
+      const connected = await connection();
+      if (!connected) throw new DeliveryRejected('Gmail is disconnected');
+      const sent = await call('messages/send', connected, { threadId, raw });
+      if (typeof sent.id !== 'string' || !sent.id) throw new Error('Gmail response omitted the sent message ID');
+      return sent.id;
+    },
+  };
+}

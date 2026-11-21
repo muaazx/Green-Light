@@ -58,10 +58,25 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   const whatsapp = appSecret && verifyToken && env.WHATSAPP_PHONE_NUMBER_ID?.trim() && env.WHATSAPP_OWNER_ID?.trim()
     ? { appSecret, verifyToken, ...whatsappIds(env) }
     : undefined;
+  const gmail = env.GOOGLE_CLIENT_ID?.trim() ? {
+    clientId: required(env, 'GOOGLE_CLIENT_ID'),
+    clientSecret: required(env, 'GOOGLE_CLIENT_SECRET'),
+    redirectUri: required(env, 'GOOGLE_REDIRECT_URI'),
+    ownerPassword: required(env, 'GMAIL_OWNER_PASSWORD'),
+    email: required(env, 'GMAIL_ACCOUNT_EMAIL').toLowerCase(),
+  } : undefined;
+  if (gmail) {
+    const callback = new URL(gmail.redirectUri);
+    if ((callback.protocol !== 'https:' && !(callback.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(callback.hostname))) ||
+        callback.pathname !== '/oauth/google/callback' || callback.username || callback.password || callback.search || callback.hash) {
+      throw new Error('Invalid GOOGLE_REDIRECT_URI');
+    }
+  }
 
   return {
     host: env.HOST?.trim() || '127.0.0.1',
     port,
+    gmail,
     llm: loadLlmConfig(env),
     supabase: url && secretKey ? { url, secretKey } : undefined,
     whatsapp,

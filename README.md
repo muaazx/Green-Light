@@ -46,6 +46,14 @@ Run `node --test test/workflow.test.ts` for the full simulated demo. It exercise
 
    Filter Render Logs for `whatsapp.webhook`. Each delivery logs the signature result and request ID. Message entries show the masked sender, match result, event type, recognized Greenline button ID or text length, and action such as `awaiting_edit` or `revision_queued`. Logs omit tokens, signatures, full phone numbers, and message text.
 
+## Gmail connection
+
+Apply [the Gmail connection migration](supabase/migrations/202611210001_gmail_connection.sql) before enabling Gmail. Enable the Gmail API for a Google OAuth web application, register the exact HTTPS `GOOGLE_REDIRECT_URI` ending in `/oauth/google/callback`, and add the test mailbox to the consent screen's test users if the app is in Testing.
+
+Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `GMAIL_ACCOUNT_EMAIL`, and a strong `GMAIL_OWNER_PASSWORD`. Open `/oauth/google/start` and sign in with username `greenline` and that password, then grant the requested Gmail permissions using the configured test mailbox. The same credentials protect `/oauth/google/status`. OAuth tokens are encrypted in Supabase using a key derived from the Google client secret. Reconnect after changing that secret.
+
+With WhatsApp configured, the worker polls unread inbox mail, skips automated or self-sent messages, and marks customer mail read after durable intake. Approval sends the reviewed reply on the original Gmail thread. The sender, matching thread ID, and original Message-ID are required for threaded delivery. Delivery timeouts remain unresolved for manual reconciliation to avoid duplicate sends.
+
 ## Drafting provider
 
 | Setting | Default or behavior |

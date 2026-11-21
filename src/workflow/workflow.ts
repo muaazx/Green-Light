@@ -14,10 +14,11 @@ export interface ReviewCard {
 export interface WorkflowProviders {
   // Keep returning a message until ingest resolves successfully. Do not mark it read here.
   readInbox?(): Promise<IncomingEmail[]>;
+  markRead?(id: string): Promise<void>;
   mailboxAddress?: string;
   sendReview?(card: ReviewCard, deliveryId: string): Promise<string>;
   sendEditPrompt?(text: string, deliveryId: string): Promise<string>;
-  sendReply?(message: { threadId: string; raw: string }, deliveryId: string): Promise<string>;
+  sendReply?(message: { threadId: string; raw: string; internetMessageId?: string }, deliveryId: string): Promise<string>;
   sendUrgentSms?(text: string, deliveryId: string): Promise<string>;
 }
 
@@ -106,12 +107,12 @@ export function createWorkflow(
         to: job.draft.recipient,
         subject: job.draft.subject,
         text: job.draft.body,
-        headers: job.internetMessageId ? { 'In-Reply-To': job.internetMessageId } : undefined,
+        headers: job.internetMessageId ? { 'In-Reply-To': job.internetMessageId, References: job.internetMessageId } : undefined,
       }, job.id, new Date(job.startedAt));
     } catch {
       throw new DeliveryRejected('Cannot format approved email');
     }
-    return providers.sendReply({ threadId: job.threadId, raw }, job.id);
+    return providers.sendReply({ threadId: job.threadId, raw, internetMessageId: job.internetMessageId ?? undefined }, job.id);
   }
 
   async function drainQueue(limit = 50) {
@@ -149,6 +150,7 @@ export function createWorkflow(
     for (const email of inbox) {
       try {
         await ingest(email);
+        await providers.markRead?.(email.id);
       } catch {
         reportIssue({ step: 'ingest' });
       }

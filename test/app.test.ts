@@ -5,6 +5,13 @@ import type { AddressInfo } from 'node:net';
 import { test, type TestContext } from 'node:test';
 import { createApp } from '../src/app.ts';
 import { loadConfig } from '../src/config.ts';
+import { verifyWebhookSignature } from '../src/whatsapp/signature.ts';
+
+test('signature verification fails closed without an app secret', () => {
+  assert.deepEqual(verifyWebhookSignature(Buffer.from('{}'), 'sha256=' + '0'.repeat(64), ''), {
+    ok: false, reason: 'missing_secret',
+  });
+});
 
 async function localApp(t: TestContext, ...args: Parameters<typeof createApp>) {
   const server = createApp(...args);
@@ -53,7 +60,7 @@ test('readiness probes the migrated Supabase table without fetching data', async
 
 test('Meta challenge and signed sandbox button require the configured owner and sender', async t => {
   const config = loadConfig({
-    META_APP_SECRET: 'synthetic-app-secret',
+    META_APP_SECRET: '  synthetic-app-secret\r\n',
     META_WEBHOOK_VERIFY_TOKEN: 'synthetic-verify-token',
     WHATSAPP_PHONE_NUMBER_ID: '123456',
     WHATSAPP_OWNER_ID: '15550100123',
@@ -80,13 +87,20 @@ test('Meta challenge and signed sandbox button require the configured owner and 
       } },
     ] }],
   });
-  const hash = createHmac('sha256', 'synthetic-app-secret').update(payload).digest('hex');
+  const rawPayload = payload + '\r\n';
+  const hash = createHmac('sha256', 'synthetic-app-secret').update(rawPayload).digest('hex');
+  const logs: string[] = [];
+  t.mock.method(console, 'log', (line: string) => logs.push(line));
   const signed = (body: string, signature: string) => fetch(url, {
     method: 'POST', body, headers: { 'x-hub-signature-256': signature },
   });
-  assert.equal((await signed(payload + '\n', `sha256=${hash}`)).status, 401);
-  assert.equal((await signed(payload, `sha256=${hash}=junk`)).status, 401);
+  assert.equal((await fetch(url, { method: 'POST', body: rawPayload })).status, 401);
+  assert.equal((await signed(payload, `sha256=${hash}`)).status, 401);
+  assert.equal((await signed(rawPayload, `sha256=${hash}=junk`)).status, 401);
   assert.deepEqual(actions, []);
-  assert.equal((await signed(payload, `sha256=${hash}`)).status, 200);
+  assert.equal((await signed(rawPayload, `sha256=${hash}`)).status, 200);
   assert.deepEqual(actions, ['approve']);
+  assert.deepEqual(logs.map(line => JSON.parse(line).reason).filter(Boolean),
+    ['missing_header', 'hmac_mismatch', 'hmac_mismatch']);
+  assert.ok(logs.every(line => !line.includes(hash) && !line.includes('synthetic-app-secret')));
 });

@@ -99,17 +99,18 @@ export async function handleWhatsAppWebhook(
     chunks.push(chunk);
   }
 
-  const body = Buffer.concat(chunks, size);
+  const rawBody = Buffer.concat(chunks, size);
   const signature = req.headers['x-hub-signature-256'];
-  if (!verifyWebhookSignature(body, typeof signature === 'string' ? signature : null, config.appSecret).ok) {
-    log({ signature: 'invalid', action: 'rejected', status: 401 });
+  const verification = verifyWebhookSignature(rawBody, typeof signature === 'string' ? signature : null, config.appSecret);
+  if (!verification.ok) {
+    log({ signature: 'invalid', action: 'rejected', reason: verification.reason, status: 401 });
     res.writeHead(401).end();
     return;
   }
 
   let payload: unknown;
   try {
-    payload = JSON.parse(body.toString('utf8'));
+    payload = JSON.parse(rawBody.toString('utf8'));
   } catch {
     log({ signature: 'valid', action: 'invalid_json', status: 400 });
     res.writeHead(400).end();

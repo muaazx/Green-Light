@@ -1,4 +1,20 @@
 import type { Category } from '../workflow/store.ts';
+import { setTimeout as delay } from 'node:timers/promises';
+
+export interface DraftDiagnostic {
+  model: string;
+  httpStatus?: number;
+  code: 'http_error' | 'invalid_output' | 'incomplete_output' | 'timeout' | 'network_error';
+  retrying?: boolean;
+}
+
+export class DraftProviderError extends Error {
+  readonly diagnostic: DraftDiagnostic;
+  constructor(diagnostic: DraftDiagnostic) {
+    super(diagnostic.code);
+    this.diagnostic = diagnostic;
+  }
+}
 
 export type DraftLanguage = 'en' | 'fr';
 export interface DraftSuggestion {
@@ -13,7 +29,7 @@ export interface DraftInput {
 }
 export interface DraftingProvider {
   name: 'gemini' | 'anthropic' | 'stub';
-  draft(input: DraftInput): Promise<DraftSuggestion>;
+  draft(input: DraftInput, onRetry?: (diagnostic: DraftDiagnostic) => void): Promise<DraftSuggestion>;
 }
 
 type LlmConfig =
@@ -108,29 +124,55 @@ async function post(transport: typeof fetch, url: string, headers: Record<string
 export function createDraftingProvider(config: LlmConfig, transport = fetch): DraftingProvider {
   if (config.provider === 'stub') return stubDrafter;
   if (config.provider === 'gemini') {
+    let nextRequestAt = 0;
+    const safeModel = (model: string) => model.includes(config.apiKey) ? '[redacted]' : model;
     return {
       name: 'gemini',
-      async draft(input) {
-        const request = (model: string) => post(transport,
+      async draft(input, onRetry) {
+        const request = async (model: string) => {
+          const now = performance.now();
+          const start = Math.max(now, nextRequestAt);
+          nextRequestAt = start + 1500;
+          if (start > now) await delay(Math.ceil(start - now));
+          try {
+            return await post(transport,
           `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
           { 'x-goog-api-key': config.apiKey }, {
             systemInstruction: { parts: [{ text: instructions }] },
             contents: [{ role: 'user', parts: [{ text: prompt(input) }] }],
             generationConfig: { responseMimeType: 'application/json', responseJsonSchema: schema, maxOutputTokens: 1024 },
-          });
-        let response = await request(config.model);
+            });
+          } catch (error) {
+            const code = error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name)
+              ? 'timeout' : 'network_error';
+            throw new DraftProviderError({ model: safeModel(model), code });
+          }
+        };
+        let model = config.model;
+        let response = await request(model);
         if ((response.status === 429 || response.status >= 500) && config.model !== config.fallbackModel) {
+          onRetry?.({ model: safeModel(model), httpStatus: response.status, code: 'http_error', retrying: true });
           await response.body?.cancel();
-          response = await request(config.fallbackModel);
+          model = config.fallbackModel;
+          response = await request(model);
         }
-        if (!response.ok) throw new Error(`Gemini returned HTTP ${response.status}`);
-        const data = await response.json();
+        const diagnostic = { model: safeModel(model), httpStatus: response.status };
+        if (!response.ok) throw new DraftProviderError({ ...diagnostic, code: 'http_error' });
+        const data = await response.json().catch(() => {
+          throw new DraftProviderError({ ...diagnostic, code: 'invalid_output' });
+        });
         const candidate = data?.candidates?.[0];
         const parts: unknown = candidate?.content?.parts;
-        if (candidate?.finishReason !== 'STOP' || !Array.isArray(parts)) throw new Error('Gemini did not complete the draft');
+        if (candidate?.finishReason !== 'STOP' || !Array.isArray(parts)) {
+          throw new DraftProviderError({ ...diagnostic, code: 'incomplete_output' });
+        }
         const text = parts.filter(part => part?.thought !== true && typeof part?.text === 'string')
           .map(part => part.text).join('');
-        return parseDraft(text);
+        try {
+          return parseDraft(text);
+        } catch {
+          throw new DraftProviderError({ ...diagnostic, code: 'invalid_output' });
+        }
       },
     };
   }

@@ -1,5 +1,5 @@
 import { gmailRawMessage } from '../email/gmail-message.ts';
-import { stubDrafter, type DraftingProvider } from '../llm/provider.ts';
+import { DraftProviderError, stubDrafter, type DraftDiagnostic, type DraftingProvider } from '../llm/provider.ts';
 import { deterministicDraftBody, prepareEmail } from './triage.ts';
 import type {
   Decision, DeliveryJob, DeliveryKind, DeliveryResult, Draft, IncomingEmail,
@@ -24,7 +24,7 @@ export interface WorkflowProviders {
 
 export type WorkflowIssue =
   | { step: 'inbox' | 'ingest' | 'queue' }
-  | { step: 'drafting'; provider: DraftingProvider['name'] }
+  | ({ step: 'drafting'; provider: DraftingProvider['name'] } & Partial<DraftDiagnostic>)
   | { step: 'delivery'; kind: DeliveryKind; id: string; status: 'failed' | 'unknown' };
 
 // Use this only when the provider definitively did not accept the request.
@@ -59,7 +59,7 @@ export function createWorkflow(
         const suggested = await drafter.draft({
           subject: email.subject, body: email.body,
           fallback: { category, language, body: draft.body },
-        });
+        }, diagnostic => reportIssue({ step: 'drafting', provider: drafter.name, ...diagnostic }));
         if (category !== 'urgent' || suggested.category === 'urgent') {
           category = suggested.category;
           const body = language === 'fr' && suggested.language !== 'fr'
@@ -67,8 +67,9 @@ export function createWorkflow(
             : suggested.body;
           draft = { ...draft, body };
         }
-      } catch {
-        reportIssue({ step: 'drafting', provider: drafter.name });
+      } catch (error) {
+        const diagnostic = error instanceof DraftProviderError ? error.diagnostic : undefined;
+        reportIssue({ step: 'drafting', provider: drafter.name, ...diagnostic });
       }
     }
     return store.ingest(email, category, draft);

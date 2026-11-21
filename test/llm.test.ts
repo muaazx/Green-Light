@@ -26,8 +26,10 @@ test('selects the configured provider and defaults to stub without keys', async 
 for (const status of [429, 503]) {
   test(`Gemini uses hydrogen and makes one flash-lite fallback request on HTTP ${status}`, async () => {
     const urls: string[] = [];
+    const starts: number[] = [];
     const provider = createDraftingProvider(loadLlmConfig({ GEMINI_API_KEY: 'fictional-gemini-key' }), async (url, init) => {
       urls.push(String(url));
+      starts.push(performance.now());
       assert.equal(init?.method, 'POST');
       assert.equal(new Headers(init?.headers).get('x-goog-api-key'), 'fictional-gemini-key');
       assert.ok(init?.signal instanceof AbortSignal);
@@ -40,6 +42,7 @@ for (const status of [429, 503]) {
       return urls.length === 1 ? new Response(null, { status }) : geminiResult(JSON.stringify(suggestion));
     });
     assert.deepEqual(await provider.draft(input), suggestion);
+    assert.ok(starts[1] - starts[0] >= 1450);
     assert.deepEqual(urls, [
       'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent',
       'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent',
@@ -87,10 +90,11 @@ test('intake uses the model draft while local urgency and French fallback surviv
     async finishDelivery() { return false; },
     async expireDeliveries() { return []; },
   };
-  const responses = [geminiResult(JSON.stringify(suggestion)), new Response(null, { status: 404 }),
+  const responses = [geminiResult(JSON.stringify(suggestion)), new Response('upstream echoed fictional-gemini-key', { status: 404 }),
     geminiResult(JSON.stringify(suggestion))];
   const provider = createDraftingProvider(loadLlmConfig({ GEMINI_API_KEY: 'fictional-gemini-key' }), async () => responses.shift()!);
-  const workflow = createWorkflow(store, {}, () => {}, provider);
+  const issues: unknown[] = [];
+  const workflow = createWorkflow(store, {}, issue => issues.push(issue), provider);
   const email = { id: 'test', threadId: 'fictional', sender: 'client@example.test', receivedAt: '2026-11-20T09:00:00Z' };
   await workflow.ingest({ ...email, subject: input.subject, body: input.body });
   await workflow.ingest({ ...email, subject: input.subject, body: input.body });
@@ -99,4 +103,7 @@ test('intake uses the model draft while local urgency and French fallback surviv
   assert.match(received[1][2]?.body ?? '', /Merci pour votre demande de devis/);
   assert.equal(received[2][1], 'urgent');
   assert.match(received[2][2]?.body ?? '', /signalé ce problème/);
+  assert.deepEqual(issues, [{
+    step: 'drafting', provider: 'gemini', model: 'gemini-4-hydrogen', httpStatus: 404, code: 'http_error',
+  }]);
 });

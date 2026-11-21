@@ -51,6 +51,7 @@ test('OAuth binds callback to browser state, persists encrypted tokens, and retu
   const cookie = start.headers.get('set-cookie')!.split(';')[0];
   assert.equal((await fetch(callback, { headers: { Cookie: cookie } })).status, 200);
   assert.ok(stored);
+  assert.ok(Number.isFinite(Date.parse(String(stored.connected_at))));
   assert.doesNotMatch(JSON.stringify(stored), /demo-(access|refresh)-token/);
   assert.equal((await db.connections.read())?.refreshToken, 'demo-refresh-token');
   assert.deepEqual(await (await fetch(base + 'status', { headers: auth })).json(), { connected: true, email: config.email });
@@ -58,29 +59,41 @@ test('OAuth binds callback to browser state, persists encrypted tokens, and retu
 
 test('Gmail polling skips previously ingested and automated messages and marks stored mail read', async () => {
   const calls: string[] = [];
+  const skipped = new Set<string>();
+  const cutoff = '2026-11-21T10:00:00.000Z';
+  let ticks = 0;
   const transport: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
     calls.push(url.pathname);
     if (url.pathname.endsWith('/messages')) {
       assert.deepEqual(url.searchParams.getAll('labelIds'), ['INBOX', 'UNREAD']);
-      return Response.json({ messages: ['stored', 'auto', 'new'].map(id => ({ id })) });
+      assert.equal(url.searchParams.get('q'), `is:unread category:primary after:${Date.parse(cutoff) / 1000 - 120}`);
+      assert.equal(url.searchParams.get('maxResults'), '5');
+      const ids = ++ticks === 1 ? ['stored', 'auto', 'list', 'invite', 'new'] : ['auto', 'list', 'invite', 'old'];
+      return Response.json({ messages: ids.map(id => ({ id })) });
     }
     if (url.pathname.endsWith('/modify')) {
       assert.deepEqual(JSON.parse(String(init?.body)), { removeLabelIds: ['UNREAD'] });
       return Response.json({ id: 'stored' });
     }
-    return Response.json({ threadId: 'thread', internalDate: '1761936000000', payload: {
+    const id = url.pathname.split('/').at(-1);
+    if (id !== 'new') assert.equal(url.searchParams.get('format'), 'metadata');
+    return Response.json({ threadId: 'thread', internalDate: String(Date.parse(cutoff) + (id === 'old' ? -1000 : 1000)), payload: {
       mimeType: 'text/plain', body: { data: Buffer.from('Bonjour, réparation nécessaire.').toString('base64url') },
-      headers: [{ name: 'From', value: url.pathname.endsWith('/auto') ? 'no-reply@example.test' : 'Marie <marie@example.test>' },
-        { name: 'Subject', value: 'Réparation' }, { name: 'Message-ID', value: '<original@example.test>' }],
+      headers: [{ name: 'From', value: id === 'auto' ? 'no-reply@example.test' : 'Marie <marie@example.test>' },
+        { name: 'Subject', value: 'Réparation' }, { name: 'Message-ID', value: '<original@example.test>' },
+        ...(id === 'list' ? [{ name: 'List-Unsubscribe', value: '' }] : []),
+        ...(id === 'invite' ? [{ name: 'Reply-To', value: 'Invitations <invitations@example.test>' }] : [])],
     } });
   };
   const provider = createGmailProvider(config, {
     connections: {
-      async read() { return { email: config.email, accessToken: 'test', refreshToken: 'test', expiresAt: '2099-01-01' }; },
+      async read() { return { email: config.email, accessToken: 'test', refreshToken: 'test', expiresAt: '2099-01-01', connectedAt: cutoff }; },
       async save() { assert.fail('Unexpected refresh'); },
     },
     async seen(id) { return id === 'stored'; },
+    async skipped(_mailbox, id) { return skipped.has(id); },
+    async recordSkip(mailbox, id) { assert.equal(mailbox, config.email); skipped.add(id); },
   }, transport);
   const emails = await provider.readInbox!();
   assert.equal(emails.length, 1);
@@ -89,6 +102,9 @@ test('Gmail polling skips previously ingested and automated messages and marks s
   assert.equal(emails[0].internetMessageId, '<original@example.test>');
   assert.ok(calls.some(path => path.endsWith('/stored/modify')));
   assert.ok(calls.every(path => !path.endsWith('/stored') && !path.endsWith('/new/modify')));
+  assert.deepEqual([...skipped], ['auto', 'list', 'invite']);
+  assert.deepEqual(await provider.readInbox!(), []);
+  for (const id of skipped) assert.equal(calls.filter(path => path.endsWith('/' + id)).length, 1);
 });
 
 test('threaded reply sends matching Gmail thread and preserves French UTF-8', async () => {
@@ -105,14 +121,17 @@ test('threaded reply sends matching Gmail thread and preserves French UTF-8', as
   assert.equal(Buffer.from(body, 'base64').toString(), 'Merci pour les précisions.');
   const provider = createGmailProvider(config, {
     connections: {
-      async read() { return { email: config.email, accessToken: 'expired', refreshToken: 'saved-refresh', expiresAt: '2000-01-01', sealed: 'prior' }; },
+      async read() { return { email: config.email, accessToken: 'expired', refreshToken: 'saved-refresh', expiresAt: '2000-01-01', sealed: 'prior', connectedAt: '2026-11-21T10:00:00Z' }; },
       async save(connection, previousSeal) {
         assert.equal(connection.accessToken, 'renewed');
         assert.equal(connection.refreshToken, 'saved-refresh');
         assert.equal(previousSeal, 'prior');
+        assert.equal(connection.connectedAt, '2026-11-21T10:00:00Z');
       },
     },
     async seen() { return false; },
+    async skipped() { return false; },
+    async recordSkip() { assert.fail('Unexpected skip'); },
   }, async (url, init) => {
     if (String(url) === 'https://oauth2.googleapis.com/token') {
       assert.equal(new URLSearchParams(String(init?.body)).get('refresh_token'), 'saved-refresh');

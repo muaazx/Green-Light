@@ -4,7 +4,7 @@ import type { loadConfig } from '../config.ts';
 
 export type GoogleConfig = NonNullable<ReturnType<typeof loadConfig>['gmail']>;
 export type GoogleTokens = { accessToken: string; refreshToken: string; expiresAt: string };
-export type GmailConnection = GoogleTokens & { email: string; sealed?: string };
+export type GmailConnection = GoogleTokens & { email: string; connectedAt: string; sealed?: string };
 export interface GmailConnections {
   read(): Promise<GmailConnection | null>;
   save(connection: GmailConnection, previousSeal?: string): Promise<void>;
@@ -89,7 +89,7 @@ export function createGoogleOAuth(config: GoogleConfig, store: GmailConnections,
     if (typeof emailAddress !== 'string' || emailAddress.toLowerCase() !== config.email) {
       return res.writeHead(403).end('This Gmail mailbox is not configured for Greenline.');
     }
-    await store.save({ email: config.email, ...tokens });
+    await store.save({ email: config.email, connectedAt: new Date().toISOString(), ...tokens });
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Gmail connected. You can close this tab.');
   };
 }

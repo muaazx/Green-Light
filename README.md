@@ -54,6 +54,8 @@ Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `GMAIL_AC
 
 With WhatsApp configured, the worker polls unread inbox mail, skips automated or self-sent messages, and marks customer mail read after durable intake. Approval sends the reviewed reply on the original Gmail thread. The sender, matching thread ID, and original Message-ID are required for threaded delivery. Delivery timeouts remain unresolved for manual reconciliation to avoid duplicate sends.
 
+The Gmail poller checks up to five unread Primary Inbox messages per tick. It uses a two-minute overlap in the Gmail query and discards messages whose Gmail timestamp predates the connection cutoff. The [poll-window migration](supabase/migrations/202611210002_gmail_poll_window.sql) initializes that cutoff for existing connections. Reauthorizing resets it, while token refresh preserves it. Filtered automated messages stay unread and their IDs are recorded by mailbox.
+
 ## Drafting provider
 
 | Setting | Default or behavior |

@@ -22,13 +22,13 @@ export function gmailDatabase(config: SupabaseConfig, secret: string, transport 
   }
   const connections: GmailConnections = {
     async read() {
-      const [row] = await request('gmail_connection', { id: 'eq.1', select: 'email,credentials,expires_at' });
+      const [row] = await request('gmail_connection', { id: 'eq.1', select: 'email,credentials,expires_at,connected_at' });
       if (!row) return null;
       const [iv, tag, encrypted] = row.credentials.split('.').map((part: string) => Buffer.from(part, 'base64url'));
       const decipher = createDecipheriv('aes-256-gcm', key, iv);
       decipher.setAuthTag(tag);
       const tokens = JSON.parse(Buffer.concat([decipher.update(encrypted), decipher.final()]).toString('utf8'));
-      return { ...tokens, email: row.email, expiresAt: row.expires_at, sealed: row.credentials };
+      return { ...tokens, email: row.email, expiresAt: row.expires_at, connectedAt: row.connected_at, sealed: row.credentials };
     },
     async save(connection, previousSeal) {
       const iv = randomBytes(12);
@@ -37,7 +37,7 @@ export function gmailDatabase(config: SupabaseConfig, secret: string, transport 
         accessToken: connection.accessToken, refreshToken: connection.refreshToken,
       })), cipher.final()]);
       const credentials = [iv, cipher.getAuthTag(), encrypted].map(part => part.toString('base64url')).join('.');
-      const row = { id: 1, email: connection.email, credentials, expires_at: connection.expiresAt };
+      const row = { id: 1, email: connection.email, credentials, expires_at: connection.expiresAt, connected_at: connection.connectedAt };
       if (!previousSeal) {
         await request('gmail_connection', { on_conflict: 'id' }, 'POST', row);
         return;
@@ -51,6 +51,12 @@ export function gmailDatabase(config: SupabaseConfig, secret: string, transport 
     async seen(id: string) {
       return (await request('incoming_emails', { gmail_message_id: 'eq.' + id, select: 'id', limit: '1' })).length > 0;
     },
+    async skipped(mailbox: string, id: string) {
+      return (await request('gmail_skipped_messages', { mailbox: 'eq.' + mailbox, message_id: 'eq.' + id, select: 'message_id' })).length > 0;
+    },
+    async recordSkip(mailbox: string, id: string) {
+      await request('gmail_skipped_messages', {}, 'POST', { mailbox, message_id: id });
+    },
   };
 }
 
@@ -62,8 +68,27 @@ type GmailPart = {
   parts?: GmailPart[];
 };
 
+const filterHeaders = ['From', 'Reply-To', 'Subject', 'Message-ID', 'List-Unsubscribe', 'Precedence', 'Auto-Submitted', 'Return-Path'];
+const automatedAddress = /^(?:no[._-]?reply|do[._-]?not[._-]?reply|mailer[._-]?daemon|postmaster|invitations|notifications|newsletter|news|updates|communications)(?:[+._-]|@)/i;
+
 function header(part: GmailPart, name: string) {
-  return part.headers?.find(header => header.name.toLowerCase() === name)?.value ?? '';
+  return part.headers?.find(header => header.name.toLowerCase() === name)?.value;
+}
+
+function ignoreMessage(part: GmailPart, sender: string, mailbox: string) {
+  return sender === mailbox ||
+    part.headers?.some(({ name, value }) => {
+      switch (name.toLowerCase()) {
+        case 'list-unsubscribe': return true;
+        case 'auto-submitted': return value.split(';', 1)[0].trim().toLowerCase() !== 'no';
+        case 'precedence': return /^(?:bulk|list|junk)$/i.test(value.trim());
+        case 'return-path': return value.trim() === '<>';
+        case 'from':
+        case 'reply-to':
+          return (value.match(/[^\s<>,;"@]+@[^\s<>,;"@]+/g) ?? []).some(address => automatedAddress.test(address));
+        default: return false;
+      }
+    });
 }
 
 function plainPart(part: GmailPart): GmailPart | undefined {
@@ -87,7 +112,7 @@ export function createGmailProvider(config: GoogleConfig, db: ReturnType<typeof 
       const tokens = await googleTokens(config, {
         grant_type: 'refresh_token', refresh_token: current.refreshToken,
       }, transport, current.refreshToken);
-      const updated = { ...tokens, email: current.email };
+      const updated = { ...tokens, email: current.email, connectedAt: current.connectedAt };
       await db.connections.save(updated, current.sealed);
       return updated;
     })().finally(() => { refreshing = undefined; });
@@ -120,12 +145,22 @@ export function createGmailProvider(config: GoogleConfig, db: ReturnType<typeof 
   const markRead = (id: string, connected: GmailConnection) =>
     call(`messages/${encodeURIComponent(id)}/modify`, connected, { removeLabelIds: ['UNREAD'] });
   let cursor: string | undefined;
+  let windowStart: string | undefined;
   return {
     mailboxAddress: config.email,
     async readInbox() {
       const connected = await connection();
       if (!connected) return [];
-      const params = new URLSearchParams({ maxResults: '20' });
+      const connectedAt = Date.parse(connected.connectedAt);
+      if (!Number.isFinite(connectedAt)) throw new Error('Gmail connection has no valid sync cutoff');
+      if (windowStart !== connected.connectedAt) {
+        windowStart = connected.connectedAt;
+        cursor = undefined;
+      }
+      const params = new URLSearchParams({
+        maxResults: '5',
+        q: `is:unread category:primary after:${Math.floor(connectedAt / 1000) - 120}`,
+      });
       params.append('labelIds', 'INBOX');
       params.append('labelIds', 'UNREAD');
       if (cursor) params.set('pageToken', cursor);
@@ -137,38 +172,45 @@ export function createGmailProvider(config: GoogleConfig, db: ReturnType<typeof 
         throw error;
       }
       const emails = [];
-      for (const item of list.messages ?? []) {
+      for (const item of (list.messages ?? []).slice(0, 5)) {
         if (typeof item?.id !== 'string' || !item.id) continue;
         try {
+          if (await db.skipped(connected.email, item.id)) continue;
           if (await db.seen(item.id)) {
             await markRead(item.id, connected);
             continue;
           }
           const path = `messages/${encodeURIComponent(item.id)}`;
+          const metadataParams = new URLSearchParams({ format: 'metadata' });
+          for (const name of filterHeaders) metadataParams.append('metadataHeaders', name);
+          const metadata = await call(path + '?' + metadataParams, connected);
+          const receivedAt = new Date(Number(metadata.internalDate));
+          if (!Number.isFinite(receivedAt.valueOf()) || receivedAt.valueOf() < connectedAt) continue;
+          const metadataPart: GmailPart | undefined = metadata.payload;
+          if (!metadataPart) continue;
+          const sender = header(metadataPart, 'from') ?? '';
+          let address: string;
+          try { address = bareEmail(sender); } catch { continue; }
+          if (metadata.labelIds?.includes('SENT') || ignoreMessage(metadataPart, address, connected.email)) {
+            await db.recordSkip(connected.email, item.id);
+            continue;
+          }
           const message = await call(path + '?format=full', connected);
           const part: GmailPart | undefined = message.payload;
           if (!part) continue;
-          const sender = header(part, 'from');
-          let address: string;
-          try { address = bareEmail(sender); } catch { continue; }
-          if (address === connected.email || message.labelIds?.includes('SENT') ||
-              /^(?:no[._-]?reply|do[._-]?not[._-]?reply|mailer[._-]?daemon|postmaster)(?:[+._-]|@)/i.test(address) ||
-              /^(?:auto-generated|auto-replied)\b/i.test(header(part, 'auto-submitted')) ||
-              /\b(?:bulk|list|junk)\b/i.test(header(part, 'precedence')) || header(part, 'return-path').trim() === '<>') continue;
           const plain = plainPart(part);
           const attachment = plain?.body?.attachmentId;
           const data = plain?.body?.data || (attachment && (await call(path + '/attachments/' + encodeURIComponent(attachment), connected)).data);
-          const charset = /charset\s*=\s*["']?([^;"'\s]+)/i.exec(plain ? header(plain, 'content-type') : '')?.[1];
+          const charset = /charset\s*=\s*["']?([^;"'\s]+)/i.exec(plain ? header(plain, 'content-type') ?? '' : '')?.[1];
           let decoder = new TextDecoder();
           if (charset) {
             try { decoder = new TextDecoder(charset); } catch { /* Fall back to UTF-8. */ }
           }
           const body = typeof data === 'string' ? decoder.decode(Buffer.from(data, 'base64url')) : '';
-          const receivedAt = new Date(Number(message.internalDate));
-          if (!body.trim() || typeof message.threadId !== 'string' || !Number.isFinite(receivedAt.valueOf())) continue;
+          if (!body.trim() || typeof message.threadId !== 'string') continue;
           emails.push({
-            id: item.id, threadId: message.threadId, sender, subject: header(part, 'subject'),
-            internetMessageId: header(part, 'message-id'), body: body.replaceAll('\u0000', '').slice(0, 100000),
+            id: item.id, threadId: message.threadId, sender, subject: header(metadataPart, 'subject') ?? '',
+            internetMessageId: header(metadataPart, 'message-id'), body: body.replaceAll('\u0000', '').slice(0, 100000),
             receivedAt: receivedAt.toISOString(),
           });
         } catch {

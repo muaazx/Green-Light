@@ -1,5 +1,6 @@
 import type { loadConfig } from '../config.ts';
 import type { Recipients } from '../recipients.ts';
+import { integrationIcons } from './integration-icons.ts';
 
 const styles = `
 :root {
@@ -27,12 +28,12 @@ h1 { font: 700 1.5rem/1.25 var(--heading); letter-spacing: -.025em; }
 .top, .top-actions, .brand, .card-head, .actions, .phone-buttons { display: flex; align-items: center; gap: 10px; }
 .top { justify-content: space-between; min-height: 56px; padding-block: 4px; }
 .brand { font: 700 .94rem/1.25 var(--heading); }
-.mark, .tile { display: grid; place-items: center; flex: 0 0 32px; width: 32px; height: 32px; border-radius: 8px; }
+.mark { display: grid; place-items: center; flex: 0 0 32px; width: 32px; height: 32px; border-radius: 8px; }
 .mark { background: var(--ink); color: white; }
 .intro { margin: 22px 0 14px; }
 .intro p, .subtitle, .login p { margin-top: 4px; color: var(--muted); font-size: .875rem; line-height: 1.5; }
 .grid, .summary { display: grid; gap: 12px; }
-.grid { grid-template-columns: repeat(2, minmax(0, 1fr)); padding-bottom: 24px; }
+.grid { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 1fr; padding-bottom: 24px; }
 .summary { grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0 0 14px; }
 .summary > div, .card, .login { border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 2px 8px #0f172a06; }
 .summary > div { background: var(--panel); padding: 14px 18px; min-width: 0; }
@@ -41,12 +42,22 @@ h1 { font: 700 1.5rem/1.25 var(--heading); letter-spacing: -.025em; }
 .numeric, .identity { font-variant-numeric: tabular-nums; }
 .indicator { color: #087b56; font-size: .75em; }
 .card { display: flex; flex-direction: column; gap: 10px; padding: 15px 16px; min-width: 0; }
-.card-head { align-items: flex-start; }
 .card-head .pill { margin-left: auto; text-align: center; flex-shrink: 0; }
-.tile { color: #087b56; background: #eef8f3; font-weight: 600; }
-.mail { background: #fff0f2; color: #b52243; }
-.calendar { background: #fff5e6; color: #8e5009; }
-.social { background: #f2eeff; color: #5940b9; }
+.integration-icon {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  flex-shrink: 0;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .05);
+}
+.integration-icon svg { width: 24px; height: 24px; display: block; }
 .identity, .features, .phone-form, .flash { color: var(--text); font-size: .84375rem; line-height: 1.55; }
 .identity { align-self: flex-start; background: var(--panel); border-radius: 999px; padding: 3px 10px; overflow-wrap: anywhere; max-width: 100%; }
 .features { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }
@@ -85,7 +96,7 @@ h1 { font: 700 1.5rem/1.25 var(--heading); letter-spacing: -.025em; }
 .login form { display: grid; gap: 9px; margin-top: 18px; font-size: .84375rem; }
 .login .flash { margin: 14px 0 0; }
 @media (max-width: 720px) {
-  .grid { grid-template-columns: 1fr; }
+  .grid { grid-template-columns: 1fr; grid-auto-rows: auto; }
   .button { min-height: 44px; }
   .top .button { min-height: 42px; }
   .summary > div { padding: 8px 10px; }
@@ -139,10 +150,10 @@ export function dashboardPage({ config, systemReady, mailbox, canConnect, canSen
   const form = (action: string, label: string, style = '', confirm = false) =>
     `<form action="${action}" method="post"${confirm ? ' data-disconnect' : ''}><input type="hidden" name="csrf" value="${csrf}"><button class="button ${style}">${label}</button></form>`;
   const pill = (label: string, type = '') => `<span class="pill ${type}">${label}</span>`;
-  const card = (title: string, subtitle: string, icon: string, tone: string, status: string,
+  const card = (title: string, subtitle: string, icon: keyof typeof integrationIcons, status: string,
     identity: string, features: string[], actions: string, panel = '') =>
-    `<article class="card ${tone === 'social' ? 'upcoming' : ''}">
-    <div class="card-head"><span class="tile ${tone}" aria-hidden="true">${icon}</span>
+    `<article class="card${icon === 'linkedin' ? ' upcoming' : ''}">
+    <div class="card-head"><span class="integration-icon" aria-hidden="true">${integrationIcons[icon]}</span>
     <div><h2>${title}</h2><p class="subtitle">${subtitle}</p></div>${status}</div>
     <p class="identity">${identity}</p>
     <ul class="features">${features.map(feature => `<li>${feature}</li>`).join('')}</ul>
@@ -223,16 +234,16 @@ export function dashboardPage({ config, systemReady, mailbox, canConnect, canSen
     <div><dt>Urgent text alerts</dt><dd>${smsActive ? 'Turned On' : 'Off'}</dd></div>
   </dl>
   <section class="grid" aria-label="Integrations">
-  ${card('Gmail', 'Email & Reply Assistant', '✉', 'mail', gmailBadge, mailbox?.email ? escape(mailbox.email) : 'No mailbox connected', [
+  ${card('Gmail', 'Email & Reply Assistant', 'gmail', gmailBadge, mailbox?.email ? escape(mailbox.email) : 'No mailbox connected', [
     'Checks your inbox automatically', 'Drafts replies in French and English', 'Sends replies only after your WhatsApp approval',
   ], gmailActions)}
-  ${card('WhatsApp & Urgent SMS', 'Draft approvals & leak alerts', '•••', '', phoneBadge, phoneIdentity + smsIdentity, [
+  ${card('WhatsApp & Urgent SMS', 'Draft approvals & leak alerts', 'whatsapp', phoneBadge, phoneIdentity + smsIdentity, [
     'Approve, edit, or decline email drafts on WhatsApp', 'Request quick draft changes in plain words', 'Receive instant SMS alerts for urgent leaks',
   ], phoneActions, canManagePhones ? phoneForm : '')}
-  ${card('Google Calendar', 'Morning Schedule Brief', '▦', 'calendar', calendarBadge, mailbox?.calendarEmail ? `${escape(mailbox.calendarEmail)} · ${schedule}` : 'No calendar connected', [
+  ${card('Google Calendar', 'Morning Schedule Brief', 'calendar', calendarBadge, mailbox?.calendarEmail ? `${escape(mailbox.calendarEmail)} · ${schedule}` : 'No calendar connected', [
     'Sends your daily schedule to WhatsApp each morning', 'Flags overlapping appointments and tight travel times',
   ], calendarActions)}
-  ${card('LinkedIn Publishing', 'Social Content Assistant', 'in', 'social', pill('Coming Soon'), 'Publishing integration in development', [
+  ${card('LinkedIn Publishing', 'Social Content Assistant', 'linkedin', pill('Coming Soon'), 'Publishing integration in development', [
     'Turn job-site notes or photos into ready-to-post updates', 'Review and approve posts on WhatsApp before publishing',
   ], '')}
   </section></main>

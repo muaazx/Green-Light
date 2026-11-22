@@ -12,6 +12,7 @@ import { loadConfig } from '../src/config.ts';
 import { normalizePhone } from '../src/recipients.ts';
 import { createTwilioSender, loadTwilioConfig } from '../src/sms/twilio.ts';
 import { supabaseWorkflowRpc } from '../src/supabase.ts';
+import { createGmailClassifier } from '../src/llm/gmail-intent.ts';
 import { workflowStore, type IncomingEmail } from '../src/workflow/store.ts';
 import { DeliveryRejected, createWorkflow, testReviewThreadPrefix, type ReviewCard, type WorkflowIssue } from '../src/workflow/workflow.ts';
 
@@ -27,7 +28,9 @@ async function localDatabase(t: TestContext) {
   const db = new PGlite();
   t.after(() => db.close());
   await db.exec('create role anon; create role authenticated; create role service_role bypassrls');
-  for (const migration of ['202611190001_demo_foundation', '202611200001_demo_workflows', '202611200002_whatsapp_edit_prompts', '202611210003_whatsapp_owner_receipts', '202611220001_urgent_sms_context', '202611220004_owner_recipients']) {
+  for (const migration of ['202611190001_demo_foundation', '202611200001_demo_workflows', '202611200002_whatsapp_edit_prompts',
+    '202611210001_gmail_connection', '202611210002_gmail_poll_window', '202611210003_whatsapp_owner_receipts',
+    '202611220001_urgent_sms_context', '202611220004_owner_recipients', '202611220006_gmail_intent']) {
     const sql = await readFile(new URL(`../supabase/migrations/${migration}.sql`, import.meta.url), 'utf8');
     await db.exec(sql);
   }
@@ -58,6 +61,57 @@ async function localDatabase(t: TestContext) {
   };
   return { db, supabase, transport };
 }
+
+test('Live Gmail review requires actionable Gemini output and stores the reason for skips and review cards', async t => {
+  const { db, supabase, transport } = await localDatabase(t);
+  const modelOutputs: Record<string, unknown> = {
+    saas: { is_client_or_actionable: false, category: 'newsletter_marketing', confidence: .99, summary: 'Prospection commerciale', draft_reply: '' },
+    uncertain: { is_client_or_actionable: true, category: 'existing_client', confidence: .74, summary: 'Demande incertaine', draft_reply: '' },
+    quote: { is_client_or_actionable: true, category: 'customer_inquiry', confidence: .94, summary: 'Devis de pompe à chaleur', draft_reply: 'Bonjour, quelle est la superficie à chauffer ?' },
+    booking: { is_client_or_actionable: true, category: 'existing_client', confidence: .93, summary: 'Rendez-vous demandé', draft_reply: 'Which weekday works for your boiler service?' },
+    leak: { is_client_or_actionable: true, category: 'urgent_emergency', confidence: .98, summary: 'Fuite active signalée', draft_reply: 'Please share the job-site address and best callback number.' },
+  };
+  const classify = createGmailClassifier({ provider: 'gemini', apiKey: 'fictional', model: 'primary', fallbackModel: 'secondary' }, 'fr',
+    async (_input, init) => {
+      const request = JSON.parse(String(init?.body));
+      assert.ok(request.generationConfig.responseJsonSchema.required.includes('is_client_or_actionable'));
+      const { subject } = JSON.parse(request.contents[0].parts[0].text);
+      return Response.json({ candidates: [{ finishReason: 'STOP', content: {
+        parts: [{ text: subject === 'malformed' ? 'not JSON' : JSON.stringify(modelOutputs[subject]) }],
+      } }] });
+    });
+  const cards: string[] = [];
+  const marked: string[] = [];
+  const alerts: string[] = [];
+  const workflow = createWorkflow(workflowStore(supabaseWorkflowRpc(supabase, transport)), {
+    async readInbox() {
+      return ['saas', 'uncertain', 'malformed', 'quote', 'booking', 'leak'].map(id => ({ ...fixture, id,
+        threadId: id, subject: id, body: id === 'quote' ? 'Bonjour, pourriez-vous chiffrer une pompe à chaleur ?' : id,
+      }));
+    },
+    async markRead(id) { marked.push(id); },
+    async sendReview(card) { return 'wamid.strict-' + cards.push(card.text); },
+    async sendUrgentSms(text) { return 'fixture-sms-' + alerts.push(text); },
+  }, () => {}, undefined, {
+    classify,
+    async recordSkip(id, reason) {
+      await db.query('insert into public.gmail_skipped_messages (mailbox,message_id,reason) values ($1,$2,$3)', ['owner@example.test', id, reason]);
+    },
+  });
+  await workflow.runCycle();
+  assert.deepEqual(marked, ['quote', 'booking', 'leak']);
+  assert.equal(alerts.length, 1);
+  assert.equal(cards.length, 3);
+  assert.match(cards[0], /Devis de pompe à chaleur.*quelle est la superficie/s);
+  assert.match(cards[1], /Rendez-vous demandé.*Which weekday/s);
+  assert.match(cards[2], /Fuite active signalée.*job-site address/s);
+  assert.ok(cards.every(card => !card.includes('Thanks for your email')));
+  assert.deepEqual((await db.query('select message_id,reason from public.gmail_skipped_messages order by message_id')).rows, [
+    { message_id: 'malformed', reason: 'skipped_classifier' },
+    { message_id: 'saas', reason: 'skipped_non_client' },
+    { message_id: 'uncertain', reason: 'skipped_non_client' },
+  ]);
+});
 
 test('normalizes E.164 phone formatting and rejects invalid phone inputs', () => {
   assert.equal(normalizePhone('+33 6 12-34-56-78'), '+33612345678');

@@ -2,6 +2,7 @@ import { gmailRawMessage } from '../email/gmail-message.ts';
 import type { SmsDiagnostics } from '../sms/twilio.ts';
 import { DraftProviderError, stubDrafter, type DraftDiagnostic, type DraftingProvider } from '../llm/provider.ts';
 import { deterministicDraftBody, prepareEmail } from './triage.ts';
+import { isActionable, minimumConfidence, type GmailClassifier } from '../llm/gmail-intent.ts';
 import type {
   Decision, DeliveryJob, DeliveryKind, DeliveryResult, Draft, IncomingEmail,
   OwnerEvent, OwnerEventResult, WorkflowStore,
@@ -26,6 +27,7 @@ export interface WorkflowProviders {
 
 export type WorkflowIssue =
   | { step: 'inbox' | 'ingest' | 'queue' }
+  | { step: 'gmail_triage'; reason: 'skipped_non_client' | 'skipped_classifier' }
   | ({ step: 'drafting'; provider: DraftingProvider['name'] } & Partial<DraftDiagnostic>)
   | ({ step: 'delivery'; kind: DeliveryKind; id: string; status: 'failed' | 'unknown' } & Partial<SmsDiagnostics>);
 
@@ -46,8 +48,11 @@ function formatUrgentAlert(inquiry: NonNullable<Extract<DeliveryJob, { kind: 'ur
 export const testReviewThreadPrefix = 'greenline-review-test-';
 
 function reviewCard(draft: Draft): ReviewCard {
+  const summary = draft.summary ? `\nWhy flagged: ${draft.summary}` : '';
+  const subject = Array.from(draft.subject);
+  const shownSubject = subject.length > 90 ? subject.slice(0, 89).join('') + '…' : draft.subject;
   return {
-    text: `Draft v${draft.version}\nTo: ${draft.recipient}\nSubject: ${draft.subject}\n\n${draft.body}\n\nTo edit, tap Edit, then reply to this message with the replacement body (max 400 characters).`,
+    text: `Draft v${draft.version}\nTo: ${draft.recipient}\nSubject: ${shownSubject}${summary}\n\n${draft.body}`,
     buttons: actions.map(action => ({
       id: `greenline-draft:${draft.id}:${action}`,
       title: action[0].toUpperCase() + action.slice(1),
@@ -60,6 +65,10 @@ export function createWorkflow(
   providers: WorkflowProviders,
   reportIssue: (issue: WorkflowIssue) => void = issue => console.error('Greenline workflow issue', issue),
   drafter: DraftingProvider = stubDrafter,
+  gmailTriage?: {
+    classify?: GmailClassifier;
+    recordSkip(id: string, reason: 'skipped_non_client' | 'skipped_classifier'): Promise<void>;
+  },
 ) {
   async function ingest(input: IncomingEmail) {
     const prepared = prepareEmail(input);
@@ -91,6 +100,30 @@ export function createWorkflow(
     const body = event.body.trim();
     if (!body || body.length > 400 || /\u0000/u.test(body)) return 'ignored';
     return store.ownerEvent({ ...event, body });
+  }
+
+  async function ingestGmail(input: IncomingEmail, triage: NonNullable<typeof gmailTriage>) {
+    const prepared = prepareEmail(input);
+    const skip = async (reason: 'skipped_non_client' | 'skipped_classifier') => {
+      await triage.recordSkip(input.id, reason);
+      reportIssue({ step: 'gmail_triage', reason });
+      return false;
+    };
+    if (!triage.classify) return skip('skipped_classifier');
+    let intent;
+    try {
+      intent = await triage.classify({ subject: prepared.email.subject, body: prepared.email.body, replyLanguage: prepared.language });
+    } catch {
+      return skip('skipped_classifier');
+    }
+    if (!isActionable(intent)) return skip('skipped_non_client');
+    const urgent = intent.category === 'urgent_emergency';
+    const draft = prepared.draft && intent.is_client_or_actionable && intent.confidence >= minimumConfidence && intent.draft_reply
+      ? { ...prepared.draft, body: intent.draft_reply } : null;
+    if (!draft && !urgent) return skip('skipped_classifier');
+    const category = urgent ? 'urgent' : prepared.category === 'quote' ? 'quote' : 'other';
+    await store.ingest({ ...prepared.email, triageSummary: intent.summary }, category, draft);
+    return true;
   }
 
   async function deliver(job: DeliveryJob, reportSms: (details: SmsDiagnostics) => void): Promise<string> {
@@ -166,8 +199,12 @@ export function createWorkflow(
     }
     for (const email of inbox) {
       try {
-        await ingest(email);
-        await providers.markRead?.(email.id);
+        if (gmailTriage) {
+          if (await ingestGmail(email, gmailTriage)) await providers.markRead?.(email.id);
+        } else {
+          await ingest(email);
+          await providers.markRead?.(email.id);
+        }
       } catch {
         reportIssue({ step: 'ingest' });
       }

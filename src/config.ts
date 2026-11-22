@@ -101,6 +101,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     },
     port,
     gmail,
+    gmailGemini: gmail ? loadGeminiConfig(env) : undefined,
     linkedin,
     linkedinGemini: linkedin ? loadGeminiConfig(env) : undefined,
     calendar: loadCalendarConfig(env),

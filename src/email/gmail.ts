@@ -14,6 +14,7 @@ export function gmailDatabase(config: SupabaseConfig, secret: string, transport 
       headers: {
         apikey: config.secretKey, 'Content-Type': 'application/json',
         Prefer: table === 'calendar_brief_claims' ? 'resolution=ignore-duplicates,return=representation'
+          : table === 'gmail_skipped_messages' && method === 'POST' ? 'resolution=ignore-duplicates,return=minimal'
           : method === 'POST' && !table.startsWith('rpc/') ? 'resolution=merge-duplicates,return=minimal' : 'return=representation',
       },
       body: body && JSON.stringify(body),
@@ -78,8 +79,9 @@ export function gmailDatabase(config: SupabaseConfig, secret: string, transport 
     async skipped(mailbox: string, id: string) {
       return (await request('gmail_skipped_messages', { mailbox: 'eq.' + mailbox, message_id: 'eq.' + id, select: 'message_id' })).length > 0;
     },
-    async recordSkip(mailbox: string, id: string) {
-      await request('gmail_skipped_messages', {}, 'POST', { mailbox, message_id: id });
+    async recordSkip(mailbox: string, id: string, reason: 'skipped_automated' | 'skipped_non_client' |
+      'skipped_classifier' | 'skipped_outside_window' = 'skipped_automated') {
+      await request('gmail_skipped_messages', {}, 'POST', { mailbox, message_id: id, reason });
     },
   };
 }
@@ -92,8 +94,13 @@ type GmailPart = {
   parts?: GmailPart[];
 };
 
-const filterHeaders = ['From', 'Reply-To', 'Subject', 'Message-ID', 'List-Unsubscribe', 'Precedence', 'Auto-Submitted', 'Return-Path'];
-const automatedAddress = /^(?:no[._-]?reply|do[._-]?not[._-]?reply|mailer[._-]?daemon|postmaster|invitations|notifications|newsletter|news|updates|communications)(?:[+._-]|@)/i;
+const filterHeaders = ['From', 'Reply-To', 'Subject', 'Message-ID', 'In-Reply-To', 'References', 'List-Unsubscribe',
+  'Precedence', 'Auto-Submitted', 'X-Autoreply', 'X-Auto-Response-Suppress', 'Return-Path'];
+const automatedAddress = /(?:^|[+._-])(?:no[._-]?reply|do[._-]?not[._-]?reply|mailer[._-]?daemon|postmaster|invitations|notifications?|notify|alerts?|automated|newsletters?|news|marketing|billing|receipts?|updates|communications)(?:[+._-]|$)/i;
+const platformAddress = /^(?:messaging|security|members|jobs|job-alerts|support|invitations?|messages)(?:[+._-]|$)/i;
+const addresses = (text: string): string[] => text.toLowerCase().match(/[^\s<>,;"@]+@[^\s<>,;"@]+/g) ?? [];
+const transactional = /\b(?:verification code|verify your new device|(?:here(?:['’]s| is)|use) your pin|one[ -]time (?:password|code)|otp|password (?:was |has been )?(?:successfully )?reset|reset your password|sign[ -]in attempt|security alert|receipt for your payment|order confirmation|payment receipt|code de vérification|réinitialis(?:er|ation de) (?:votre|du) mot de passe|confirmation de commande)\b/iu;
+const unsubscribe = /(?:^|\n)\s*(?:click (?:here )?to )?(?:unsubscribe|se désabonner)\b/iu;
 
 function header(part: GmailPart, name: string) {
   return part.headers?.find(header => header.name.toLowerCase() === name)?.value;
@@ -103,27 +110,44 @@ function ignoreMessage(part: GmailPart, sender: string, mailbox: string) {
   return sender === mailbox ||
     part.headers?.some(({ name, value }) => {
       switch (name.toLowerCase()) {
-        case 'list-unsubscribe': return true;
         case 'auto-submitted': return value.split(';', 1)[0].trim().toLowerCase() !== 'no';
         case 'precedence': return /^(?:bulk|list|junk)$/i.test(value.trim());
+        case 'x-autoreply':
+        case 'x-auto-response-suppress': return !!value.trim();
         case 'return-path': return value.trim() === '<>';
         case 'from':
         case 'reply-to':
-          return (value.match(/[^\s<>,;"@]+@[^\s<>,;"@]+/g) ?? []).some(address => automatedAddress.test(address));
+          return addresses(value).some(address => {
+            const [local, domain] = address.split('@');
+            return automatedAddress.test(local) || domain === 'accounts.google.com' ||
+              (/(?:^|\.)linkedin\.com$/.test(domain) && platformAddress.test(local));
+          });
         default: return false;
       }
     });
 }
 
-function plainPart(part: GmailPart): GmailPart | undefined {
+function textPart(part: GmailPart, type: 'text/plain' | 'text/html'): GmailPart | undefined {
   if (part.filename) return;
-  if (part.mimeType === 'text/plain') return part;
+  if (part.mimeType === type) return part;
   if (part.mimeType?.startsWith('multipart/')) {
     for (const child of part.parts ?? []) {
-      const plain = plainPart(child);
-      if (plain) return plain;
+      const found = textPart(child, type);
+      if (found) return found;
     }
   }
+}
+
+function htmlBodyText(html: string) {
+  const entities: Record<string, string> = { nbsp: ' ', apos: "'", rsquo: '’', quot: '"', amp: '&', lt: '<', gt: '>' };
+  return html.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<\/?(?:p|br|div|li|tr)\b[^>]*>/gi, '\n').replace(/<[^>]*>/g, '')
+    .replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, (original, entity: string) => {
+      if (!entity.startsWith('#')) return entities[entity.toLowerCase()] ?? original;
+      const hex = entity[1].toLowerCase() === 'x';
+      const point = Number.parseInt(entity.slice(hex ? 2 : 1), hex ? 16 : 10);
+      return point <= 0x10ffff ? String.fromCodePoint(point) : original;
+    });
 }
 
 type GmailPollDatabase = Pick<ReturnType<typeof gmailDatabase>, 'seen' | 'skipped' | 'recordSkip'> & { connections: GmailConnections };
@@ -175,6 +199,18 @@ export function createGmailProvider(config: GoogleConfig, db: GmailPollDatabase,
 
   const markRead = (id: string, connected: GmailConnection) =>
     call(`messages/${encodeURIComponent(id)}/modify`, connected, { removeLabelIds: ['UNREAD'] });
+  async function isReplyToOwner(threadId: unknown, part: GmailPart, sender: string, connected: GmailConnection) {
+    const replyIds = [header(part, 'in-reply-to'), header(part, 'references')].join(' ').match(/<[^<>\s]+>/g);
+    if (!replyIds?.length || typeof threadId !== 'string' || !threadId) return false;
+    const query = new URLSearchParams({ format: 'metadata' });
+    for (const name of ['Message-ID', 'To', 'Cc']) query.append('metadataHeaders', name);
+    const thread = await call('threads/' + encodeURIComponent(threadId) + '?' + query, connected);
+    return (thread.messages ?? []).some((previous: { labelIds?: string[]; payload?: GmailPart }) => {
+      if (!previous.labelIds?.includes('SENT') || !previous.payload) return false;
+      return replyIds.includes(header(previous.payload, 'message-id') ?? '') &&
+        addresses([header(previous.payload, 'to'), header(previous.payload, 'cc')].join(' ')).includes(sender);
+    });
+  }
   let cursor: string | undefined;
   let windowStart: string | undefined;
   return {
@@ -190,7 +226,7 @@ export function createGmailProvider(config: GoogleConfig, db: GmailPollDatabase,
       }
       const params = new URLSearchParams({
         maxResults: '5',
-        q: `is:unread category:primary after:${Math.floor(connectedAt / 1000) - 120}`,
+        q: `is:unread in:inbox category:primary -category:promotions -category:social -category:updates -category:forums after:${Math.floor(connectedAt / 1000) - 120}`,
       });
       params.append('labelIds', 'INBOX');
       params.append('labelIds', 'UNREAD');
@@ -215,32 +251,46 @@ export function createGmailProvider(config: GoogleConfig, db: GmailPollDatabase,
           const metadataParams = new URLSearchParams({ format: 'metadata' });
           for (const name of filterHeaders) metadataParams.append('metadataHeaders', name);
           const metadata = await call(path + '?' + metadataParams, connected);
+          const skip = (reason?: Parameters<typeof db.recordSkip>[2]) => db.recordSkip(connected.email, item.id, reason);
           const receivedAt = new Date(Number(metadata.internalDate));
-          if (!Number.isFinite(receivedAt.valueOf()) || receivedAt.valueOf() < connectedAt) continue;
+          if (!Number.isFinite(receivedAt.valueOf()) || receivedAt.valueOf() < connectedAt) {
+            await skip('skipped_outside_window');
+            continue;
+          }
           const metadataPart: GmailPart | undefined = metadata.payload;
-          if (!metadataPart) continue;
+          if (!metadataPart) { await skip('skipped_non_client'); continue; }
           const sender = header(metadataPart, 'from') ?? '';
           let address: string;
-          try { address = bareEmail(sender); } catch { continue; }
-          if (metadata.labelIds?.includes('SENT') || ignoreMessage(metadataPart, address, connected.email)) {
-            await db.recordSkip(connected.email, item.id);
+          try { address = bareEmail(sender); } catch { await skip('skipped_non_client'); continue; }
+          const subject = header(metadataPart, 'subject') ?? '';
+          if (metadata.labelIds?.includes('SENT') || ignoreMessage(metadataPart, address, connected.email) ||
+              transactional.test(subject + '\n' + (metadata.snippet ?? '')) || unsubscribe.test(subject)) {
+            await skip();
             continue;
+          }
+          let replyingToOwner = false;
+          const hasListHeader = header(metadataPart, 'list-unsubscribe') !== undefined;
+          if (hasListHeader) {
+            replyingToOwner = await isReplyToOwner(metadata.threadId, metadataPart, address, connected);
+            if (!replyingToOwner) { await skip(); continue; }
           }
           const message = await call(path + '?format=full', connected);
           const part: GmailPart | undefined = message.payload;
-          if (!part) continue;
-          const plain = plainPart(part);
-          const attachment = plain?.body?.attachmentId;
-          const data = plain?.body?.data || (attachment && (await call(path + '/attachments/' + encodeURIComponent(attachment), connected)).data);
-          const charset = /charset\s*=\s*["']?([^;"'\s]+)/i.exec(plain ? header(plain, 'content-type') ?? '' : '')?.[1];
+          if (!part) { await skip('skipped_non_client'); continue; }
+          const content = textPart(part, 'text/plain') ?? textPart(part, 'text/html');
+          const attachment = content?.body?.attachmentId;
+          const data = content?.body?.data || (attachment && (await call(path + '/attachments/' + encodeURIComponent(attachment), connected)).data);
+          const charset = /charset\s*=\s*["']?([^;"'\s]+)/i.exec(content ? header(content, 'content-type') ?? '' : '')?.[1];
           let decoder = new TextDecoder();
           if (charset) {
             try { decoder = new TextDecoder(charset); } catch { /* Fall back to UTF-8. */ }
           }
-          const body = typeof data === 'string' ? decoder.decode(Buffer.from(data, 'base64url')) : '';
-          if (!body.trim() || typeof message.threadId !== 'string') continue;
+          const decoded = typeof data === 'string' ? decoder.decode(Buffer.from(data, 'base64url')) : undefined;
+          const body = decoded === undefined ? message.snippet ?? '' : content?.mimeType === 'text/html' ? htmlBodyText(decoded) : decoded;
+          if (transactional.test(body) || (!replyingToOwner && unsubscribe.test(body))) { await skip(); continue; }
+          if (!body.trim() || typeof message.threadId !== 'string') { await skip('skipped_non_client'); continue; }
           emails.push({
-            id: item.id, threadId: message.threadId, sender, subject: header(metadataPart, 'subject') ?? '',
+            id: item.id, threadId: message.threadId, sender, subject,
             internetMessageId: header(metadataPart, 'message-id'), body: body.replaceAll('\u0000', '').slice(0, 100000),
             receivedAt: receivedAt.toISOString(),
           });

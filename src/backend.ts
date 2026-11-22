@@ -5,6 +5,7 @@ import { createCalendarBrief } from './calendar.ts';
 import { createGoogleOAuth } from './email/google-oauth.ts';
 import { createTwilioSender } from './sms/twilio.ts';
 import { createDraftingProvider } from './llm/provider.ts';
+import { createGmailClassifier } from './llm/gmail-intent.ts';
 import { supabaseWorkflowRpc } from './supabase.ts';
 import { createWhatsAppSender } from './whatsapp/cloud.ts';
 import { recipientStore } from './recipients.ts';
@@ -48,7 +49,12 @@ export function createBackend(
   const linkedOAuth = config.linkedin && linkedDb && linkedinOAuth(config.linkedin, linkedDb, transport);
   const social = linkedDb && config.linkedinGemini && config.whatsappSend && whatsapp &&
     linkedinWorkflow(linkedDb, config.linkedinGemini, config.whatsappSend, whatsapp, recipients.resolve, transport);
-  const workflow = createWorkflow(store, { ...whatsapp, ...gmail, sendUrgentSms: sms, ...providers }, reportIssue, createDraftingProvider(config.llm, transport));
+  const gmailTriage = config.gmail && gmailDb ? {
+    classify: config.gmailGemini && createGmailClassifier(config.gmailGemini, config.calendar.language === 'en' ? 'en' : 'fr', transport),
+    recordSkip: (id: string, reason: 'skipped_non_client' | 'skipped_classifier') => gmailDb.recordSkip(config.gmail!.email, id, reason),
+  } : undefined;
+  const workflow = createWorkflow(store, { ...whatsapp, ...gmail, sendUrgentSms: sms, ...providers }, reportIssue,
+    createDraftingProvider(config.llm, transport), gmailTriage);
   let timer: NodeJS.Timeout | undefined;
   let running = false;
   let polling = false;

@@ -67,7 +67,7 @@ test('Gmail polling skips previously ingested and automated messages and marks s
     calls.push(url.pathname);
     if (url.pathname.endsWith('/messages')) {
       assert.deepEqual(url.searchParams.getAll('labelIds'), ['INBOX', 'UNREAD']);
-      assert.equal(url.searchParams.get('q'), `is:unread category:primary after:${Date.parse(cutoff) / 1000 - 120}`);
+      assert.equal(url.searchParams.get('q'), `is:unread in:inbox category:primary -category:promotions -category:social -category:updates -category:forums after:${Date.parse(cutoff) / 1000 - 120}`);
       assert.equal(url.searchParams.get('maxResults'), '5');
       const ids = ++ticks === 1 ? ['stored', 'auto', 'list', 'invite', 'new'] : ['auto', 'list', 'invite', 'old'];
       return Response.json({ messages: ids.map(id => ({ id })) });
@@ -105,6 +105,58 @@ test('Gmail polling skips previously ingested and automated messages and marks s
   assert.deepEqual([...skipped], ['auto', 'list', 'invite']);
   assert.deepEqual(await provider.readInbox!(), []);
   for (const id of skipped) assert.equal(calls.filter(path => path.endsWith('/' + id)).length, 1);
+});
+
+test('Gmail filters security notices and receipts before classification, and verifies owner replies to lists', async () => {
+  const cutoff = '2026-11-21T10:00:00.000Z';
+  const fixtures = {
+    linkedin: { from: 'security-noreply@linkedin.com', subject: 'Please verify your new device' },
+    pin: { subject: "Here’s your PIN" },
+    reset: { text: '<p>Your <strong>password</strong> was successfully reset.</p>', mime: 'text/html' },
+    newsletter: { extra: [{ name: 'List-Unsubscribe', value: '<mailto:unsubscribe@example.test>' }] },
+    ownerReply: { extra: [{ name: 'List-Unsubscribe', value: '<mailto:unsubscribe@example.test>' },
+      { name: 'In-Reply-To', value: '<owner-message@example.test>' }] },
+    receipt: { subject: 'Receipt for your payment' },
+    autoReply: { extra: [{ name: 'X-Autoreply', value: 'yes' }] },
+    suppress: { extra: [{ name: 'X-Auto-Response-Suppress', value: 'All' }] },
+  };
+  const skipped = new Map<string, string>();
+  const full: string[] = [];
+  const provider = createGmailProvider(config, {
+    connections: {
+      async read() { return { email: config.email, accessToken: 'test', refreshToken: 'test', expiresAt: '2099-01-01', connectedAt: cutoff }; },
+      async save() { assert.fail('Unexpected refresh'); },
+    },
+    async seen() { return false; },
+    async skipped(_mailbox, id) { return skipped.has(id); },
+    async recordSkip(_mailbox, id, reason = 'skipped_automated') { skipped.set(id, reason); },
+  }, async input => {
+    const url = new URL(String(input));
+    const id = url.pathname.split('/').at(-1)!;
+    if (id === 'messages') {
+      const second = url.searchParams.has('pageToken');
+      return Response.json({ messages: Object.keys(fixtures).slice(second ? 5 : 0, second ? 8 : 5).map(id => ({ id })),
+        nextPageToken: second ? undefined : 'page2' });
+    }
+    if (url.pathname.includes('/threads/')) return Response.json({ messages: [{
+      labelIds: ['SENT'], payload: { headers: [{ name: 'Message-ID', value: '<owner-message@example.test>' },
+        { name: 'To', value: 'client@example.test' }] },
+    }] });
+    const email = fixtures[id as keyof typeof fixtures] as {
+      from?: string; subject?: string; text?: string; mime?: string; extra?: { name: string; value: string }[];
+    };
+    if (url.searchParams.get('format') === 'full') full.push(id);
+    const headers = [{ name: 'From', value: email.from ?? 'client@example.test' }, { name: 'Subject', value: email.subject ?? 'Heat pump' },
+      ...(email.extra ?? [])];
+    return Response.json({ internalDate: String(Date.parse(cutoff) + 1000), threadId: 'thread-' + id, payload: {
+      headers, mimeType: email.mime ?? 'text/plain', body: { data: Buffer.from(email.text ?? 'Could you schedule service?').toString('base64url') },
+    } });
+  });
+  assert.deepEqual((await provider.readInbox!()).map(email => email.id), ['ownerReply']);
+  assert.deepEqual(await provider.readInbox!(), []);
+  assert.deepEqual(full, ['reset', 'ownerReply']);
+  assert.deepEqual([...skipped], ['linkedin', 'pin', 'reset', 'newsletter', 'receipt', 'autoReply', 'suppress']
+    .map(id => [id, 'skipped_automated']));
 });
 
 test('threaded reply sends matching Gmail thread and preserves French UTF-8', async () => {

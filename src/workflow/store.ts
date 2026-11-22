@@ -6,6 +6,7 @@ export interface IncomingEmail {
   sender: string;
   subject: string;
   body: string;
+  triageSummary?: string;
 }
 
 export type Category = 'quote' | 'urgent' | 'other';
@@ -16,7 +17,7 @@ export type OwnerEvent = { messageId: string } & (
 );
 export type OwnerEventResult = 'recorded' | 'ignored' | 'defer' | 'already_approved' | 'already_rejected';
 export type DraftContent = { subject: string; body: string };
-export type Draft = DraftContent & { id: string; version: number; recipient: string };
+export type Draft = DraftContent & { id: string; version: number; recipient: string; summary?: string | null };
 export type DeliveryKind = 'draft_review' | 'email_reply' | 'urgent_sms' | 'edit_prompt' | 'owner_receipt';
 export type DeliveryJob = { id: string; startedAt: string; threadId: string; internetMessageId: string | null } & (
   | { kind: 'urgent_sms'; draft: null; inquiry?: { sender: string; subject: string; body: string } }

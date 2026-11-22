@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import type { loadConfig } from '../config.ts';
 import type { Recipients } from '../recipients.ts';
 import { integrationIcons } from './integration-icons.ts';
+import type { Connection } from '../linkedin/storage.ts';
 import { privacySections, termsSections, type LegalKind, type LegalLanguage, type LegalOperator } from './legal.ts';
 
 const styles = `
@@ -65,7 +66,6 @@ h1 { font: 700 1.5rem/1.25 var(--heading); letter-spacing: -.025em; }
 .features { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }
 .features li { position: relative; padding-left: 18px; }
 .features li::before { content: '✓'; position: absolute; left: 0; color: #087b56; font-weight: 600; }
-.upcoming .features li::before { content: '•'; color: var(--muted); }
 .actions { flex-wrap: wrap; padding-top: 9px; border-top: 1px solid var(--line); margin-top: auto; }
 .actions form[data-disconnect] { margin-left: auto; }
 .pill { display: inline-flex; border-radius: 999px; padding: 3px 8px; font-size: .72rem; font-weight: 600; background: #f1f5f9; color: var(--text); }
@@ -191,6 +191,8 @@ interface DashboardData {
   canConnect: boolean;
   canSendBrief: boolean;
   canManagePhones: boolean;
+  linkedinProfile?: Connection | null;
+  canConnectLinkedin?: boolean;
   phones?: Recipients | null;
   csrf: string;
   nonce: string;
@@ -199,13 +201,14 @@ interface DashboardData {
 
 function mask(number?: string) { return number ? '•••• ' + escape(number.slice(-4)) : 'Not configured'; }
 
-export function dashboardPage({ config, systemReady, mailbox, canConnect, canSendBrief, canManagePhones, phones, csrf, nonce, query }: DashboardData) {
+export function dashboardPage({ config, systemReady, mailbox, canConnect, canSendBrief, canManagePhones, phones,
+  linkedinProfile, canConnectLinkedin, csrf, nonce, query }: DashboardData) {
   const form = (action: string, label: string, style = '', confirm = false) =>
     `<form action="${action}" method="post"${confirm ? ' data-disconnect' : ''}><input type="hidden" name="csrf" value="${csrf}"><button class="button ${style}">${label}</button></form>`;
   const pill = (label: string, type = '') => `<span class="pill ${type}">${label}</span>`;
   const card = (title: string, subtitle: string, icon: keyof typeof integrationIcons, status: string,
     identity: string, features: string[], actions: string, panel = '') =>
-    `<article class="card${icon === 'linkedin' ? ' upcoming' : ''}">
+    `<article class="card">
     <div class="card-head"><span class="integration-icon" aria-hidden="true">${integrationIcons[icon]}</span>
     <div><h2>${title}</h2><p class="subtitle">${subtitle}</p></div>${status}</div>
     <p class="identity">${identity}</p>
@@ -219,6 +222,9 @@ export function dashboardPage({ config, systemReady, mailbox, canConnect, canSen
     : query.brief_sent === 'calendar' ? 'Calendar brief sent to WhatsApp.'
     : query.connected === 'whatsapp' ? 'WhatsApp and urgent SMS numbers saved.'
     : query.disconnected === 'whatsapp' ? 'WhatsApp and urgent SMS disconnected.'
+    : query.connected === 'linkedin' ? 'LinkedIn connected.'
+    : query.disconnected === 'linkedin' ? 'LinkedIn disconnected.'
+    : query.error === 'linkedin_oauth' ? 'LinkedIn could not be updated. Try again.'
     : query.error === 'invalid_whatsapp_phone' ? 'Enter an international phone number starting with +, followed by 8 to 15 digits.'
     : query.error === 'whatsapp_settings' ? 'Phone settings could not be saved. Try again.'
     : query.error === 'brief' ? 'Calendar brief could not be sent.'
@@ -244,7 +250,14 @@ export function dashboardPage({ config, systemReady, mailbox, canConnect, canSen
   const schedule = `${String(config.calendar.hour).padStart(2, '0')}:00 ${escape(config.calendar.timezone)}`;
   const whatsappActive = !!config.whatsappSend && !!phones?.whatsapp;
   const smsActive = !!config.twilio && !!phones?.sms;
-  const connectedApps = Number(!!mailbox?.email) + Number(!!mailbox?.calendarEmail) + Number(whatsappActive);
+  const linkedinActive = !!linkedinProfile && Date.parse(linkedinProfile.linkedin_expires_at) > Date.now();
+  const linkedinBadge = linkedinActive ? pill('● Connected', 'good') : linkedinProfile ? pill('Reconnect required', 'warn')
+    : linkedinProfile === null ? pill('Unavailable', 'warn') : pill('Disconnected');
+  const linkedinActions = canConnectLinkedin
+    ? `<a class="button primary" href="/oauth/linkedin/start">${linkedinProfile ? 'Reconnect' : 'Connect LinkedIn'}</a>` +
+      (linkedinProfile ? form('/dashboard/integrations/linkedin/disconnect', 'Disconnect', 'danger', true) : '')
+    : '<button class="button" disabled>Connect LinkedIn</button>';
+  const connectedApps = Number(!!mailbox?.email) + Number(!!mailbox?.calendarEmail) + Number(whatsappActive) + Number(linkedinActive);
   const briefScheduled = !!mailbox?.calendarEmail && canSendBrief && whatsappActive;
   const numberBound = !!phones?.whatsapp || !!phones?.sms;
   const phoneBadge = phones === null ? pill('Unavailable', 'warn') : whatsappActive && smsActive ? pill('Active', 'good')
@@ -296,9 +309,10 @@ export function dashboardPage({ config, systemReady, mailbox, canConnect, canSen
   ${card('Google Calendar', 'Morning Schedule Brief', 'calendar', calendarBadge, mailbox?.calendarEmail ? `${escape(mailbox.calendarEmail)} · ${schedule}` : 'No calendar connected', [
     'Sends your daily schedule to WhatsApp each morning', 'Flags overlapping appointments and tight travel times',
   ], calendarActions)}
-  ${card('LinkedIn Publishing', 'Social Content Assistant', 'linkedin', pill('Coming Soon'), 'Publishing integration in development', [
+  ${card('LinkedIn Publishing', 'Social Content Assistant', 'linkedin', linkedinBadge,
+    linkedinActive ? `Connected as ${escape(linkedinProfile.linkedin_member_name)}` : 'No LinkedIn profile connected', [
     'Turn job-site notes or photos into ready-to-post updates', 'Review and approve posts on WhatsApp before publishing',
-  ], '')}
+  ], linkedinActions)}
   </section></main><div class="shell">${legalLinks()}</div>
   <script nonce="${nonce}">document.querySelectorAll('[data-disconnect]').forEach(function(form){
     form.addEventListener('submit',function(event){

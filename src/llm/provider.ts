@@ -43,6 +43,16 @@ function modelId(value: string | undefined, fallback: string, key: string): stri
   return model;
 }
 
+export function loadGeminiConfig(env: NodeJS.ProcessEnv) {
+  const apiKey = env.GEMINI_API_KEY?.trim();
+  if (!apiKey) return;
+  return {
+    provider: 'gemini' as const, apiKey,
+    model: modelId(env.GEMINI_MODEL, 'gemini-3.5-flash-lite', 'GEMINI_MODEL'),
+    fallbackModel: modelId(env.GEMINI_FALLBACK_MODEL, 'gemini-4-hydrogen', 'GEMINI_FALLBACK_MODEL'),
+  };
+}
+
 export function loadLlmConfig(env: NodeJS.ProcessEnv): LlmConfig {
   const geminiKey = env.GEMINI_API_KEY?.trim();
   const anthropicKey = env.ANTHROPIC_API_KEY?.trim();
@@ -50,11 +60,7 @@ export function loadLlmConfig(env: NodeJS.ProcessEnv): LlmConfig {
   if (provider === 'stub') return { provider };
   if (provider === 'gemini') {
     if (!geminiKey) throw new Error('GEMINI_API_KEY is required for LLM_PROVIDER=gemini');
-    return {
-      provider, apiKey: geminiKey,
-      model: modelId(env.GEMINI_MODEL, 'gemini-3.5-flash-lite', 'GEMINI_MODEL'),
-      fallbackModel: modelId(env.GEMINI_FALLBACK_MODEL, 'gemini-4-hydrogen', 'GEMINI_FALLBACK_MODEL'),
-    };
+    return loadGeminiConfig(env)!;
   }
   if (provider === 'anthropic') {
     if (!anthropicKey) throw new Error('ANTHROPIC_API_KEY is required for LLM_PROVIDER=anthropic');

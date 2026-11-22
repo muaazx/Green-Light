@@ -9,6 +9,11 @@ const probeActions = ['approve', 'edit', 'reject'] as const;
 type ProbeAction = typeof probeActions[number];
 export type WhatsAppOwnerHandler = (event: OwnerEvent) => Promise<OwnerEventResult | 'brief_sent'>;
 const draftButton = /^greenline-draft:([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}):(approve|edit|reject)$/;
+const postButton = /^greenline-post:([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}):(publish|edit|reject)$/;
+export type WhatsAppSocialHandler = (event: {
+  messageId: string; owner: string; context: string | null; action: string;
+  version?: string; text?: string; media?: string;
+}) => Promise<'recorded' | 'ignored' | 'defer' | 'duplicate'>;
 
 export const probeButtons = probeActions.map(action => ({
   id: `greenline-probe:${action}`, title: action[0].toUpperCase() + action.slice(1),
@@ -67,6 +72,7 @@ export async function handleWhatsAppWebhook(
   onProbe: (action: ProbeAction) => void,
   onOwnerEvent?: WhatsAppOwnerHandler,
   resolve?: ResolveRecipients,
+  onSocialEvent?: WhatsAppSocialHandler,
 ): Promise<void> {
   if (req.method === 'GET') {
     const token = Buffer.from(url.searchParams.get('hub.verify_token') ?? '');
@@ -145,8 +151,9 @@ export async function handleWhatsAppWebhook(
       senderId: typeof message.from === 'string' && /^\d{7,15}$/.test(message.from) ? `***${message.from.slice(-4)}` : null,
       senderMatch,
       phoneMatch,
-      eventType: button ? 'interactive.button_reply' : typeof text === 'string' ? 'text.body' : 'unsupported',
-      buttonId: button && (action || draftButton.test(button)) ? button : undefined,
+      eventType: button ? 'interactive.button_reply' : typeof text === 'string' ? 'text.body'
+        : message.type === 'image' ? 'image' : 'unsupported',
+      buttonId: button && (action || draftButton.test(button) || postButton.test(button)) ? button : undefined,
       textLength: typeof text === 'string' ? text.length : undefined,
       quoted,
     };
@@ -158,6 +165,31 @@ export async function handleWhatsAppWebhook(
       onProbe(action);
       log({ ...fields, action: 'probe' });
       continue;
+    }
+    if (onSocialEvent && ownerId && typeof message.id === 'string' && message.id && !seen.has(message.id)) {
+      const match = button?.match(postButton);
+      const image = record(message.image);
+      const media = message.type === 'image' && typeof image.id === 'string' && /^\d{1,40}$/.test(image.id) ? image.id : undefined;
+      const context = typeof record(message.context).id === 'string' ? String(record(message.context).id) || null : null;
+      const socialAction = match && context ? match[2] : media ? 'image' : typeof text === 'string' ? 'text' : undefined;
+      if (socialAction) {
+        try {
+          const result = await onSocialEvent({
+            messageId: message.id, owner: ownerId, context, action: socialAction, version: match?.[1],
+            text: typeof text === 'string' ? text : typeof image.caption === 'string' ? image.caption : undefined, media,
+          });
+          if (result === 'defer') deferred = true;
+          if (result !== 'ignored' || match || media) {
+            seen.add(message.id);
+            log({ ...fields, action: 'linkedin_' + result });
+            continue;
+          }
+        } catch {
+          log({ ...fields, action: 'linkedin_persistence_error', status: 503 });
+          res.writeHead(503).end();
+          return;
+        }
+      }
     }
     const event = ownerEvent(message, button);
     if (!event || !onOwnerEvent || seen.has(event.messageId)) {

@@ -5,9 +5,9 @@ import type { ResolveRecipients } from '../recipients.ts';
 export function createWhatsAppSender(config: WhatsAppSendConfig, transport = fetch, resolve?: ResolveRecipients) {
   const url = `https://graph.facebook.com/${config.graphVersion}/${config.phoneNumberId}/messages`;
 
-  async function sendMessage(message: object): Promise<string> {
+  async function sendMessage(message: object, expectedOwner?: string): Promise<string> {
     const to = resolve ? (await resolve()).whatsapp?.slice(1) : config.ownerId;
-    if (!to) throw new DeliveryRejected('WhatsApp recipient is disconnected');
+    if (!to || (expectedOwner && to !== expectedOwner)) throw new DeliveryRejected('WhatsApp recipient changed or disconnected');
     const response = await transport(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.accessToken}` },
@@ -39,17 +39,17 @@ export function createWhatsAppSender(config: WhatsAppSendConfig, transport = fet
     return messageId;
   }
 
-  const sendText = (text: string) => sendMessage({ type: 'text', text: { body: text } });
+  const sendText = (text: string, expectedOwner?: string) => sendMessage({ type: 'text', text: { body: text } }, expectedOwner);
+  const sendCard = (card: ReviewCard, expectedOwner?: string) => sendMessage({
+    type: 'interactive',
+    interactive: { type: 'button', body: { text: card.text },
+      action: { buttons: card.buttons.map(reply => ({ type: 'reply', reply })) } },
+  }, expectedOwner);
   return {
-    sendReview: (card: ReviewCard) => sendMessage({
-      type: 'interactive',
-      interactive: {
-        type: 'button',
-        body: { text: card.text },
-        action: { buttons: card.buttons.map(reply => ({ type: 'reply', reply })) },
-      },
-    }),
-    sendEditPrompt: sendText,
-    sendReceipt: sendText,
+    sendReview: (card: ReviewCard) => sendCard(card),
+    sendEditPrompt: (text: string) => sendText(text),
+    sendReceipt: (text: string) => sendText(text),
+    sendCardToOwner: sendCard,
+    sendTextToOwner: sendText,
   };
 }

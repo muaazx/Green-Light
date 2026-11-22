@@ -1,4 +1,4 @@
-import { loadLlmConfig } from './llm/provider.ts';
+import { loadGeminiConfig, loadLlmConfig } from './llm/provider.ts';
 import { loadTwilioConfig } from './sms/twilio.ts';
 import { loadCalendarConfig } from './calendar.ts';
 import { normalizePhone } from './recipients.ts';
@@ -76,6 +76,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
       throw new Error('Invalid GOOGLE_REDIRECT_URI');
     }
   }
+  const linkedin = env.LINKEDIN_CLIENT_ID?.trim() || env.LINKEDIN_CLIENT_SECRET?.trim() ? {
+    clientId: required(env, 'LINKEDIN_CLIENT_ID'),
+    clientSecret: required(env, 'LINKEDIN_CLIENT_SECRET'),
+    redirectUri: env.LINKEDIN_REDIRECT_URI?.trim() || new URL('/oauth/linkedin/callback',
+      env.APP_BASE_URL?.trim() || gmail?.redirectUri || required(env, 'APP_BASE_URL')).href,
+  } : undefined;
+  if (linkedin) {
+    const callback = new URL(linkedin.redirectUri);
+    const local = callback.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(callback.hostname);
+    if ((!local && callback.protocol !== 'https:') || callback.pathname !== '/oauth/linkedin/callback' ||
+        callback.username || callback.password || callback.search || callback.hash) throw new Error('Invalid LINKEDIN_REDIRECT_URI');
+  }
 
   return {
     host: env.HOST?.trim() || '127.0.0.1',
@@ -89,9 +101,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     },
     port,
     gmail,
+    linkedin,
+    linkedinGemini: linkedin ? loadGeminiConfig(env) : undefined,
     calendar: loadCalendarConfig(env),
     adminPassword: env.GMAIL_OWNER_PASSWORD?.trim(),
-    secureDashboardCookie: env.NODE_ENV === 'production' || env.RENDER === 'true' || gmail?.redirectUri.startsWith('https:') === true,
+    secureDashboardCookie: env.NODE_ENV === 'production' || env.RENDER === 'true' ||
+      gmail?.redirectUri.startsWith('https:') === true || linkedin?.redirectUri.startsWith('https:') === true,
     twilio: loadTwilioConfig(env),
     llm: loadLlmConfig(env),
     supabase: url && secretKey ? { url, secretKey } : undefined,

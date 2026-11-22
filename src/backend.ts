@@ -10,6 +10,9 @@ import { createWhatsAppSender } from './whatsapp/cloud.ts';
 import { recipientStore } from './recipients.ts';
 import { workflowStore } from './workflow/store.ts';
 import { createWorkflow, type WorkflowIssue, type WorkflowProviders } from './workflow/workflow.ts';
+import { linkedinStorage } from './linkedin/storage.ts';
+import { linkedinOAuth } from './linkedin/oauth.ts';
+import { linkedinWorkflow } from './linkedin/workflow.ts';
 
 interface BackendOptions {
   providers?: WorkflowProviders;
@@ -41,6 +44,10 @@ export function createBackend(
     createCalendarBrief(config.calendar, readGoogle, gmailDb.claimBrief, whatsapp.sendReceipt, transport,
       async () => !!(await recipients.resolve()).whatsapp);
   const sms = config.twilio && createTwilioSender(config.twilio, transport, recipients.resolve);
+  const linkedDb = config.linkedin && linkedinStorage(config.supabase, config.linkedin.clientSecret, transport);
+  const linkedOAuth = config.linkedin && linkedDb && linkedinOAuth(config.linkedin, linkedDb, transport);
+  const social = linkedDb && config.linkedinGemini && config.whatsappSend && whatsapp &&
+    linkedinWorkflow(linkedDb, config.linkedinGemini, config.whatsappSend, whatsapp, recipients.resolve, transport);
   const workflow = createWorkflow(store, { ...whatsapp, ...gmail, sendUrgentSms: sms, ...providers }, reportIssue, createDraftingProvider(config.llm, transport));
   let timer: NodeJS.Timeout | undefined;
   let running = false;
@@ -54,6 +61,14 @@ export function createBackend(
   }
 
   const server = createApp(config, transport, undefined, {
+    handleSocialEvent: social && (async event => {
+      const result = await social.handle(event);
+      if (running && result === 'recorded') {
+        wakeRequested = true;
+        if (!polling) schedulePoll();
+      }
+      return result;
+    }),
     async handleOwnerEvent(event) {
       const result = await workflow.handleOwnerEvent(event);
       if (result === 'ignored' && calendar && gmailDb && event.action === 'revision' && !event.context &&
@@ -72,7 +87,7 @@ export function createBackend(
       }
       return result;
     },
-  }, googleOAuth, gmailDb?.connections, calendar && calendar.send, recipients);
+  }, googleOAuth, gmailDb?.connections, calendar && calendar.send, recipients, linkedOAuth);
   if (!whatsapp && !sms && !providers) return server;
   if (!Number.isFinite(pollIntervalMs) || pollIntervalMs < 1000) {
     throw new Error('Greenline polling interval must be at least one second');
@@ -83,6 +98,7 @@ export function createBackend(
       await Promise.all([
         workflow.runCycle().catch(() => console.error('Greenline worker cycle failed')),
         calendar?.daily().catch(() => console.error('Greenline could not send the daily Calendar brief')),
+        social?.run().catch(() => console.error('Greenline LinkedIn worker cycle failed')),
       ]);
     } finally {
       polling = false;

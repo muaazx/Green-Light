@@ -4,6 +4,7 @@ import type { loadConfig } from '../config.ts';
 import type { createGoogleOAuth, GmailConnections } from '../email/google-oauth.ts';
 import { supabaseReady } from '../supabase.ts';
 import { normalizePhone, type recipientStore } from '../recipients.ts';
+import type { linkedinOAuth } from '../linkedin/oauth.ts';
 import { dashboardPage, legalPage, loginPage } from './views.ts';
 
 export type DashboardConnections = Pick<GmailConnections, 'read'> & { remove(calendar?: boolean): Promise<string | null> };
@@ -21,6 +22,7 @@ export function createDashboard(
   connections?: DashboardConnections, googleOAuth?: ReturnType<typeof createGoogleOAuth>,
   sendBrief?: () => Promise<boolean>,
   recipients?: ReturnType<typeof recipientStore>,
+  linkedin?: ReturnType<typeof linkedinOAuth>,
 ) {
   const app = express();
   app.disable('x-powered-by');
@@ -95,24 +97,54 @@ export function createDashboard(
   });
   app.get('/connect', (_req, res) => res.redirect('/dashboard'));
   app.get('/dashboard', async (req, res) => {
-    const [systemReady, mailbox, phones] = await Promise.all([
+    const [systemReady, mailbox, phones, linkedinProfile] = await Promise.all([
       config.supabase ? supabaseReady(config.supabase, transport) : false,
       connections?.read().then(connection => ({
         email: connection?.gmailEnabled === false ? undefined : connection?.email,
         calendarEmail: connection?.calendarConnected ? connection.email : undefined, unavailable: false,
       })).catch(() => ({ email: undefined, calendarEmail: undefined, unavailable: true })),
       recipients?.resolve().catch(() => null),
+      linkedin?.profile().catch(() => null),
     ]);
     const nonce = randomBytes(18).toString('base64');
     res.set('Content-Security-Policy', `default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'nonce-${nonce}'; form-action 'self' https://accounts.google.com; frame-ancestors 'none'; base-uri 'none'`);
     res.send(dashboardPage({
       config, systemReady, mailbox, nonce, csrf: res.locals.csrf, canConnect: !!googleOAuth, canSendBrief: !!sendBrief, query: req.query,
       phones, canManagePhones: !!recipients && phones !== null,
+      linkedinProfile, canConnectLinkedin: !!linkedin,
     }));
   });
   app.get('/oauth/google/calendar/start', async (req, res) => {
     if (!googleOAuth) return res.redirect(303, '/dashboard?error=calendar');
     await googleOAuth(req, res, new URL('http://localhost/oauth/google/calendar/start'), true);
+  });
+  const linkedinCookie = 'greenline_linkedin_oauth';
+  const linkedinCookiePath = '/oauth/linkedin/callback';
+  const linkedOptions = (req: Request) => ({ ...cookieOptions(req), path: linkedinCookiePath });
+  const linkedFailure = '/dashboard?error=linkedin_oauth';
+  app.get('/oauth/linkedin/start', (req, res) => {
+    if (!linkedin) return res.redirect(303, linkedFailure);
+    const state = randomBytes(24).toString('base64url');
+    const payload = state + '.' + Date.now();
+    const signature = sign('linkedin-oauth', res.locals.csrf + ':' + payload);
+    res.cookie(linkedinCookie, payload + '.' + signature, { ...linkedOptions(req), maxAge: 600000 });
+    return res.redirect(302, linkedin.authorize(state));
+  });
+  app.get(linkedinCookiePath, async (req, res) => {
+    const cookie = (req.headers.cookie ?? '').split(/;\s*/).find(part => part.startsWith(linkedinCookie + '='));
+    const [state, issued, signature, extra] = cookie?.slice(linkedinCookie.length + 1).split('.') ?? [];
+    const age = Date.now() - Number(issued);
+    const { code, state: returned, error } = req.query;
+    res.clearCookie(linkedinCookie, linkedOptions(req));
+    if (!linkedin || !state || !signature || extra !== undefined || !(age >= 0 && age < 600000) || error || typeof returned !== 'string' ||
+        typeof code !== 'string' || !code || !equal(state, returned) ||
+        !equal(signature, sign('linkedin-oauth', res.locals.csrf + ':' + state + '.' + issued))) return res.redirect(303, linkedFailure);
+    try {
+      await linkedin.callback(code);
+      return res.redirect(303, '/dashboard?connected=linkedin');
+    } catch {
+      return res.redirect(303, linkedFailure);
+    }
   });
 
   app.use(form, (req, res, next) => {
@@ -124,6 +156,15 @@ export function createDashboard(
   app.post('/logout', (req, res) => {
     res.clearCookie(sessionCookie, cookieOptions(req));
     res.redirect(303, '/login');
+  });
+  app.post('/dashboard/integrations/linkedin/disconnect', async (_req, res) => {
+    if (!linkedin) return res.redirect(303, linkedFailure);
+    try {
+      await linkedin.disconnect();
+      return res.redirect(303, '/dashboard?disconnected=linkedin');
+    } catch {
+      return res.redirect(303, linkedFailure);
+    }
   });
   app.post('/dashboard/integrations/whatsapp/connect', async (req, res) => {
     const whatsapp = normalizePhone(req.body?.whatsapp_phone);

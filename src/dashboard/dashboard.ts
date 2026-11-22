@@ -21,10 +21,26 @@ export function createDashboard(
 ) {
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', 1);
   const password = config.adminPassword;
   const sign = (context: string, value: string) =>
     createHmac('sha256', password ?? '').update(context + '\0' + value).digest('base64url');
-  const cookieOptions = { httpOnly: true, sameSite: 'lax' as const, secure: config.secureDashboardCookie, path: '/' };
+  const cookieOptions = (req: Request) => ({
+    httpOnly: true, sameSite: 'lax' as const, secure: config.secureDashboardCookie || req.secure, path: '/',
+  });
+  const publicOrigin = config.gmail ? new URL(config.gmail.redirectUri).origin : undefined;
+
+  function sameOrigin(req: Request) {
+    const site = req.get('sec-fetch-site');
+    if (site === 'cross-site') return false;
+    const origin = req.get('origin');
+    if (!origin) return true;
+    // A page served with the old no-referrer policy can submit an opaque Origin.
+    if (origin === 'null') return site === 'same-origin';
+    const host = req.get('host');
+    const requestOrigin = host && URL.parse(`${req.protocol}://${host}`)?.origin;
+    return origin === requestOrigin || (req.secure && origin === publicOrigin);
+  }
 
   function session(req: Request) {
     const cookie = (req.headers.cookie ?? '').split(/;\s*/).find(value => value.startsWith(sessionCookie + '='));
@@ -35,7 +51,7 @@ export function createDashboard(
   }
 
   app.use((_req, res, next) => {
-    res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' });
+    res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'same-origin', 'X-Content-Type-Options': 'nosniff' });
     res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
     next();
   });
@@ -45,17 +61,15 @@ export function createDashboard(
     return res.status(password ? 200 : 503).send(loginPage(password ? undefined : 'Dashboard login is not configured.'));
   });
   app.post('/login', form, (req, res) => {
-    const origin = req.get('origin');
-    if (req.get('sec-fetch-site') === 'cross-site' ||
-        (origin && URL.parse(origin)?.host !== req.get('host'))) return res.sendStatus(403);
-    const submitted = req.body?.password;
+    if (!sameOrigin(req)) return res.status(403).send(loginPage('Open the Greenline sign-in page and try again.'));
+    const submitted = typeof req.body?.password === 'string' ? req.body.password.trim() : undefined;
     if (!password) return res.status(503).send(loginPage('Dashboard login is not configured.'));
     if (typeof submitted !== 'string' || !equal(sign('password', submitted), sign('password', password))) {
       return res.status(401).send(loginPage('The password was incorrect.'));
     }
     const payload = `${Date.now() + lifespan}.${randomBytes(24).toString('base64url')}`;
-    res.cookie(sessionCookie, payload + '.' + sign('session', payload), { ...cookieOptions, maxAge: lifespan });
-    return res.redirect(303, '/dashboard');
+    res.cookie(sessionCookie, payload + '.' + sign('session', payload), { ...cookieOptions(req), maxAge: lifespan });
+    return res.redirect(302, '/dashboard');
   });
 
   app.use((req, res, next) => {
@@ -79,13 +93,13 @@ export function createDashboard(
   });
 
   app.use(form, (req, res, next) => {
-    if (req.method === 'POST' && (typeof req.body?.csrf !== 'string' || !equal(req.body.csrf, res.locals.csrf))) {
+    if (req.method === 'POST' && (!sameOrigin(req) || typeof req.body?.csrf !== 'string' || !equal(req.body.csrf, res.locals.csrf))) {
       return res.sendStatus(403);
     }
     next();
   });
-  app.post('/logout', (_req, res) => {
-    res.clearCookie(sessionCookie, cookieOptions);
+  app.post('/logout', (req, res) => {
+    res.clearCookie(sessionCookie, cookieOptions(req));
     res.redirect(303, '/login');
   });
   app.post('/dashboard/integrations/google/connect', async (req, res) => {

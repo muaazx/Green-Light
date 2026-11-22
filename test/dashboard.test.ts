@@ -6,10 +6,10 @@ import { createBackend } from '../src/backend.ts';
 import { loadConfig } from '../src/config.ts';
 import { createGmailProvider, gmailDatabase } from '../src/email/gmail.ts';
 
-test('dashboard login, Gmail connection, disconnect, and logout work through the HTTP server', async t => {
+test('dashboard login, Gmail connection, disconnect, and logout work behind the HTTPS proxy', async t => {
   const config = loadConfig({
     GOOGLE_CLIENT_ID: 'fictional-client', GOOGLE_CLIENT_SECRET: 'fictional-secret',
-    GOOGLE_REDIRECT_URI: 'https://greenline.example/oauth/google/callback',
+    GOOGLE_REDIRECT_URI: 'https://greenlight-agent.onrender.com/oauth/google/callback',
     GMAIL_ACCOUNT_EMAIL: 'owner@example.test', GMAIL_OWNER_PASSWORD: 'test-owner-password',
     SUPABASE_URL: 'https://greenlinetest.supabase.co', SUPABASE_SECRET_KEY: 'sb_secret_fictional',
   });
@@ -45,18 +45,32 @@ test('dashboard login, Gmail connection, disconnect, and logout work through the
   await once(server, 'listening');
   t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const proxyHeaders = { Host: 'greenlight-agent.onrender.com', 'X-Forwarded-Proto': 'https' };
   const get = (path: string, cookie?: string) =>
-    fetch(base + path, { headers: cookie ? { Cookie: cookie } : {}, redirect: 'manual' });
-  const post = (path: string, data: Record<string, string>, cookie?: string) => fetch(base + path, {
-    method: 'POST', body: new URLSearchParams(data), headers: cookie ? { Cookie: cookie } : {}, redirect: 'manual',
+    fetch(base + path, { headers: { ...proxyHeaders, ...(cookie ? { Cookie: cookie } : {}) }, redirect: 'manual' });
+  const post = (path: string, data: Record<string, string>, cookie?: string, overrides?: Record<string, string>) => fetch(base + path, {
+    method: 'POST', body: new URLSearchParams(data),
+    headers: {
+      ...proxyHeaders, Origin: 'https://greenlight-agent.onrender.com',
+      'Content-Type': 'application/x-www-form-urlencoded',
+      ...(cookie ? { Cookie: cookie } : {}), ...overrides,
+    },
+    redirect: 'manual',
   });
   assert.equal((await get('/dashboard')).headers.get('location'), '/login');
   assert.equal((await get('/connect')).headers.get('location'), '/login');
-  assert.equal((await post('/login', { password: 'wrong' })).status, 401);
-  const login = await post('/login', { password: 'test-owner-password' });
-  assert.equal(login.status, 303);
+  const wrong = await post('/login', { password: 'wrong' });
+  assert.equal(wrong.status, 401);
+  assert.match(await wrong.text(), /The password was incorrect/);
+  assert.equal((await post('/login', { password: 'test-owner-password' }, undefined, { Origin: 'https://other.example' })).status, 403);
+  assert.equal((await post('/login', { password: 'test-owner-password' }, undefined, { 'X-Forwarded-Proto': 'http' })).status, 403);
+  const opaque = await post('/login', { password: 'test-owner-password' }, undefined, { Origin: 'null', 'Sec-Fetch-Site': 'same-origin' });
+  assert.equal(opaque.status, 302);
+  const login = await post('/login', { password: '  test-owner-password  ' });
+  assert.equal(login.status, 302);
+  assert.equal(login.headers.get('location'), '/dashboard');
   const issued = login.headers.get('set-cookie')!;
-  for (const attribute of ['HttpOnly', 'SameSite=Lax', 'Secure']) assert.ok(issued.includes(attribute));
+  for (const attribute of ['HttpOnly', 'SameSite=Lax', 'Secure', 'Path=/']) assert.ok(issued.includes(attribute));
   const session = issued.split(';')[0];
   assert.equal((await get('/dashboard', session + 'x')).headers.get('location'), '/login');
   assert.equal((await get('/connect', session)).headers.get('location'), '/dashboard');

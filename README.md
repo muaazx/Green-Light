@@ -48,7 +48,13 @@ Run `node --test test/workflow.test.ts` for the full simulated demo. It exercise
 
 ## Gmail connection
 
-Open `/dashboard` and sign in with `GMAIL_OWNER_PASSWORD`. The dashboard uses an eight-hour session cookie and exposes Gmail Connect, Reconnect, and Disconnect controls. Apply [the Gmail disconnect migration](supabase/migrations/202611220002_gmail_disconnect.sql) to grant the server permission to remove the stored Gmail connection. Disconnect clears credentials before attempting Google token revocation.
+Open `/dashboard` and sign in with `GMAIL_OWNER_PASSWORD`. The dashboard uses an eight-hour session cookie and exposes Gmail Connect, Reconnect, and Disconnect controls. Apply the Supabase migrations in order. Disconnect disables the selected integration and clears and revokes the shared credentials when neither Gmail nor Calendar is connected.
+
+## Google Calendar morning brief
+
+Apply [the Calendar migration](supabase/migrations/202611220003_calendar.sql), enable the Google Calendar API and its read-only scope on the existing OAuth app, then choose **Connect Calendar** in `/dashboard`. Use the same configured Google test account. Calendar and Gmail share an encrypted grant with independent connection controls.
+
+With WhatsApp sending configured, the worker sends one brief per local date starting at `MORNING_BRIEF_HOUR` (default `7`) in `MORNING_BRIEF_TIMEZONE` (default `Europe/Paris`). `CALENDAR_MIN_BUFFER_MINUTES` defaults to `30`, and `MORNING_BRIEF_LANGUAGE` accepts `fr` (default) or `en`. Use **Send Brief Now** or text `agenda` or `brief` from the owner number for an immediate copy. During a draft edit, unquoted owner text is treated as replacement text. The worker reserves a daily date before sending to prevent duplicates after restarts. If WhatsApp fails after reservation, use **Send Brief Now** to resend manually.
 
 Apply [the Gmail connection migration](supabase/migrations/202611210001_gmail_connection.sql) before enabling Gmail. Enable the Gmail API for a Google OAuth web application, register the exact HTTPS `GOOGLE_REDIRECT_URI` ending in `/oauth/google/callback`, and add the test mailbox to the consent screen's test users if the app is in Testing.
 

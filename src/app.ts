@@ -1,8 +1,7 @@
 import { createServer } from 'node:http';
 import type { loadConfig } from './config.ts';
 import { supabaseReady } from './supabase.ts';
-import { handleWhatsAppWebhook } from './whatsapp/webhook.ts';
-import type { createWorkflow } from './workflow/workflow.ts';
+import { handleWhatsAppWebhook, type WhatsAppOwnerHandler } from './whatsapp/webhook.ts';
 import type { createGoogleOAuth } from './email/google-oauth.ts';
 import { createDashboard, type DashboardConnections } from './dashboard/dashboard.ts';
 
@@ -10,15 +9,17 @@ export function createApp(
   config: ReturnType<typeof loadConfig>,
   transport = fetch,
   onProbe = (action: string) => console.log(`WhatsApp sandbox tap received: ${action}`),
-  workflow?: Pick<ReturnType<typeof createWorkflow>, 'handleOwnerEvent'>,
+  workflow?: { handleOwnerEvent: WhatsAppOwnerHandler },
   googleOAuth?: ReturnType<typeof createGoogleOAuth>,
   connections?: DashboardConnections,
+  sendBrief?: () => Promise<boolean>,
 ) {
-  const dashboard = createDashboard(config, transport, connections, googleOAuth);
+  const dashboard = createDashboard(config, transport, connections, googleOAuth, sendBrief);
   return createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', 'http://localhost');
-      if (['/login', '/logout', '/dashboard', '/connect', '/dashboard/integrations/google/connect', '/dashboard/integrations/google/disconnect'].includes(url.pathname)) {
+      if (['/login', '/logout', '/dashboard', '/connect', '/dashboard/integrations/google/connect', '/dashboard/integrations/google/disconnect',
+        '/oauth/google/calendar/start', '/dashboard/integrations/calendar/disconnect', '/dashboard/integrations/calendar/send-brief'].includes(url.pathname)) {
         dashboard(req, res);
         return;
       }

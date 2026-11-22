@@ -3,14 +3,15 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { loadConfig } from '../config.ts';
 
 export type GoogleConfig = NonNullable<ReturnType<typeof loadConfig>['gmail']>;
-export type GoogleTokens = { accessToken: string; refreshToken: string; expiresAt: string };
-export type GmailConnection = GoogleTokens & { email: string; connectedAt: string; sealed?: string };
+export type GoogleTokens = { accessToken: string; refreshToken: string; expiresAt: string; grantedScopes?: string[] };
+export type GmailConnection = GoogleTokens & { email: string; connectedAt: string; sealed?: string; gmailEnabled?: boolean; calendarConnected?: boolean };
 export interface GmailConnections {
   read(): Promise<GmailConnection | null>;
   save(connection: GmailConnection, previousSeal?: string): Promise<void>;
 }
 
 const scopes = ['readonly', 'send', 'modify'].map(scope => 'https://www.googleapis.com/auth/gmail.' + scope);
+const calendarScope = 'https://www.googleapis.com/auth/calendar.readonly';
 const cookieName = 'greenline_google_oauth';
 
 export async function googleTokens(config: GoogleConfig, params: Record<string, string>, transport: typeof fetch, previousRefresh?: string): Promise<GoogleTokens> {
@@ -27,7 +28,7 @@ export async function googleTokens(config: GoogleConfig, params: Record<string, 
   if (!previousRefresh && (!granted.includes(scopes[2]) || !granted.includes(scopes[1]))) {
     throw new Error('Gmail modify and send permissions are required');
   }
-  return { accessToken: data.access_token, refreshToken, expiresAt: new Date(Date.now() + data.expires_in * 1000).toISOString() };
+  return { accessToken: data.access_token, refreshToken, expiresAt: new Date(Date.now() + data.expires_in * 1000).toISOString(), grantedScopes: granted.length ? granted : undefined };
 }
 
 function equal(a: string, b: string) {
@@ -45,23 +46,30 @@ export function createGoogleOAuth(config: GoogleConfig, store: GmailConnections,
   return async (req: IncomingMessage, res: ServerResponse, url: URL, dashboardStart = false) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    const fromDashboard = dashboardStart && req.method === 'POST' && url.pathname === '/oauth/google/start';
+    const fromDashboard = dashboardStart && (
+      (req.method === 'POST' && url.pathname === '/oauth/google/start') ||
+      (req.method === 'GET' && url.pathname === '/oauth/google/calendar/start')
+    );
     if (req.method !== 'GET' && !fromDashboard) return res.writeHead(405, { Allow: 'GET' }).end();
     if (!fromDashboard && url.pathname !== '/oauth/google/callback' && !equal(req.headers.authorization ?? '', password)) {
       return res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Greenline Gmail"' }).end();
     }
     if (url.pathname === '/oauth/google/status') {
       const connection = await store.read();
+      const connected = !!connection && connection.gmailEnabled !== false;
       return res.writeHead(200, { 'Content-Type': 'application/json' })
-        .end(JSON.stringify({ connected: !!connection, email: connection?.email ?? null }));
+        .end(JSON.stringify({ connected, email: connected ? connection.email : null }));
     }
-    if (url.pathname === '/oauth/google/start') {
+    if (url.pathname === '/oauth/google/start' || url.pathname === '/oauth/google/calendar/start') {
+      const calendar = url.pathname.endsWith('/calendar/start');
+      const includeCalendar = calendar || (await store.read())?.calendarConnected;
       const state = randomBytes(24).toString('base64url');
       const verifier = randomBytes(32).toString('base64url');
-      const value = `${state}.${verifier}.${Date.now()}${fromDashboard ? '.dashboard' : ''}`;
+      const value = `${state}.${verifier}.${Date.now()}${calendar ? '.calendar' : fromDashboard ? '.dashboard' : ''}`;
       const params = new URLSearchParams({
         client_id: config.clientId, redirect_uri: config.redirectUri, response_type: 'code',
-        scope: scopes.join(' '), access_type: 'offline', prompt: 'consent', state, login_hint: config.email,
+        scope: (includeCalendar ? [...scopes, calendarScope] : scopes).join(' '), include_granted_scopes: 'true',
+        access_type: 'offline', prompt: 'consent', state, login_hint: config.email,
         code_challenge_method: 'S256', code_challenge: createHash('sha256').update(verifier).digest('base64url'),
       });
       return res.writeHead(302, {
@@ -74,14 +82,14 @@ export function createGoogleOAuth(config: GoogleConfig, store: GmailConnections,
     const parts = entry?.slice(cookieName.length + 1).split('.') ?? [];
     const signature = parts.pop();
     const [state, verifier, issued, mode] = parts;
-    const dashboard = mode === 'dashboard' && parts.length === 4 && !!signature &&
+    const dashboard = (mode === 'dashboard' || mode === 'calendar') && parts.length === 4 && !!signature &&
       equal(signature, sign(parts.join('.')));
     const age = Date.now() - Number(issued);
     const code = url.searchParams.get('code');
     if ((!dashboard && parts.length !== 3) || !state || !verifier || !code || url.searchParams.has('error') ||
         !equal(state, url.searchParams.get('state') ?? '') || !(age >= 0 && age < 600000) ||
         !signature || !equal(signature, sign(parts.join('.')))) {
-      if (dashboard) return res.writeHead(303, { Location: '/dashboard?error=google' }).end();
+      if (dashboard) return res.writeHead(303, { Location: '/dashboard?error=' + (mode === 'calendar' ? 'calendar' : 'google') }).end();
       return res.writeHead(400).end('Invalid or expired Google authorization.');
     }
 
@@ -98,11 +106,17 @@ export function createGoogleOAuth(config: GoogleConfig, store: GmailConnections,
         if (dashboard) return res.writeHead(303, { Location: '/dashboard?error=mailbox' }).end();
         return res.writeHead(403).end('This Gmail mailbox is not configured for Greenline.');
       }
-      await store.save({ email: config.email, connectedAt: new Date().toISOString(), ...tokens });
-      if (dashboard) return res.writeHead(303, { Location: '/dashboard?connected=google' }).end();
+      const previous = await store.read();
+      const calendarConnected = mode === 'calendar' || previous?.calendarConnected === true;
+      if (calendarConnected && !tokens.grantedScopes?.includes(calendarScope)) throw new Error('Calendar permission is required');
+      await store.save({ email: config.email, ...tokens, calendarConnected,
+        gmailEnabled: mode !== 'calendar' || (!!previous && previous.gmailEnabled !== false),
+        connectedAt: mode === 'calendar' && previous ? previous.connectedAt : new Date().toISOString(),
+      });
+      if (dashboard) return res.writeHead(303, { Location: mode === 'calendar' ? '/dashboard?connected=calendar' : '/dashboard?connected=google' }).end();
       res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Gmail connected. You can close this tab.');
     } catch (error) {
-      if (dashboard) return res.writeHead(303, { Location: '/dashboard?error=google' }).end();
+      if (dashboard) return res.writeHead(303, { Location: '/dashboard?error=' + (mode === 'calendar' ? 'calendar' : 'google') }).end();
       throw error;
     }
   };

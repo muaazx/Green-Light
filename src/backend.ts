@@ -1,6 +1,7 @@
 import { createApp } from './app.ts';
 import type { loadConfig } from './config.ts';
-import { createGmailProvider, gmailDatabase } from './email/gmail.ts';
+import { createGmailProvider, createGoogleConnectionReader, gmailDatabase } from './email/gmail.ts';
+import { createCalendarBrief } from './calendar.ts';
 import { createGoogleOAuth } from './email/google-oauth.ts';
 import { createTwilioSender } from './sms/twilio.ts';
 import { createDraftingProvider } from './llm/provider.ts';
@@ -29,7 +30,10 @@ export function createBackend(
   const whatsapp = config.whatsappSend && createWhatsAppSender(config.whatsappSend, transport);
   const gmailDb = config.gmail && gmailDatabase(config.supabase, config.gmail.clientSecret, transport);
   const googleOAuth = config.gmail && gmailDb && createGoogleOAuth(config.gmail, gmailDb.connections, transport);
-  const gmail = whatsapp && config.gmail && gmailDb && createGmailProvider(config.gmail, gmailDb, transport);
+  const readGoogle = config.gmail && gmailDb && createGoogleConnectionReader(config.gmail, gmailDb.connections, transport);
+  const gmail = whatsapp && config.gmail && gmailDb && createGmailProvider(config.gmail, gmailDb, transport, readGoogle);
+  const calendar = whatsapp && gmailDb && readGoogle &&
+    createCalendarBrief(config.calendar, readGoogle, gmailDb.claimBrief, whatsapp.sendReceipt, transport);
   const sms = config.twilio && createTwilioSender(config.twilio, transport);
   const workflow = createWorkflow(store, { ...whatsapp, ...gmail, sendUrgentSms: sms, ...providers }, reportIssue, createDraftingProvider(config.llm, transport));
   let timer: NodeJS.Timeout | undefined;
@@ -46,13 +50,23 @@ export function createBackend(
   const server = createApp(config, transport, undefined, {
     async handleOwnerEvent(event) {
       const result = await workflow.handleOwnerEvent(event);
+      if (result === 'ignored' && calendar && gmailDb && event.action === 'revision' && !event.context &&
+          /^(?:agenda|brief)$/i.test(event.body.trim())) {
+        try {
+          if (!await gmailDb.revisionSeen(event.messageId) && await calendar.send(new Date(), 'command:' + event.messageId)) {
+            return 'brief_sent';
+          }
+        } catch {
+          console.error('Greenline could not send the requested Calendar brief');
+        }
+      }
       if (running && (result === 'recorded' || result === 'already_approved' || result === 'already_rejected')) {
         wakeRequested = true;
         if (!polling) schedulePoll();
       }
       return result;
     },
-  }, googleOAuth, gmailDb ? gmailDb.connections : undefined);
+  }, googleOAuth, gmailDb?.connections, calendar && calendar.send);
   if (!whatsapp && !sms && !providers) return server;
   if (!Number.isFinite(pollIntervalMs) || pollIntervalMs < 1000) {
     throw new Error('Greenline polling interval must be at least one second');
@@ -60,9 +74,10 @@ export function createBackend(
   async function poll() {
     polling = true;
     try {
-      await workflow.runCycle();
-    } catch {
-      console.error('Greenline worker cycle failed');
+      await Promise.all([
+        workflow.runCycle().catch(() => console.error('Greenline worker cycle failed')),
+        calendar?.daily().catch(() => console.error('Greenline could not send the daily Calendar brief')),
+      ]);
     } finally {
       polling = false;
       if (running) schedulePoll();

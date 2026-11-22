@@ -6,6 +6,7 @@ import { verifyWebhookSignature } from './signature.ts';
 
 const probeActions = ['approve', 'edit', 'reject'] as const;
 type ProbeAction = typeof probeActions[number];
+export type WhatsAppOwnerHandler = (event: OwnerEvent) => Promise<OwnerEventResult | 'brief_sent'>;
 const draftButton = /^greenline-draft:([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}):(approve|edit|reject)$/;
 
 export const probeButtons = probeActions.map(action => ({
@@ -63,7 +64,7 @@ export async function handleWhatsAppWebhook(
   url: URL,
   config: WhatsAppWebhookConfig,
   onProbe: (action: ProbeAction) => void,
-  onOwnerEvent?: (event: OwnerEvent) => Promise<OwnerEventResult>,
+  onOwnerEvent?: WhatsAppOwnerHandler,
 ): Promise<void> {
   if (req.method === 'GET') {
     const token = Buffer.from(url.searchParams.get('hub.verify_token') ?? '');

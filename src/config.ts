@@ -1,5 +1,6 @@
 import { loadLlmConfig } from './llm/provider.ts';
 import { loadTwilioConfig } from './sms/twilio.ts';
+import { loadCalendarConfig } from './calendar.ts';
 
 export interface WhatsAppWebhookConfig {
   appSecret: string;
@@ -78,6 +79,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     host: env.HOST?.trim() || '127.0.0.1',
     port,
     gmail,
+    calendar: loadCalendarConfig(env),
     adminPassword: env.GMAIL_OWNER_PASSWORD?.trim(),
     secureDashboardCookie: env.NODE_ENV === 'production' || env.RENDER === 'true' || gmail?.redirectUri.startsWith('https:') === true,
     twilio: loadTwilioConfig(env),

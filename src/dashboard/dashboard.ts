@@ -5,7 +5,7 @@ import type { createGoogleOAuth, GmailConnections } from '../email/google-oauth.
 import { supabaseReady } from '../supabase.ts';
 import { dashboardPage, loginPage } from './views.ts';
 
-export type DashboardConnections = Pick<GmailConnections, 'read'> & { remove(): Promise<string | null> };
+export type DashboardConnections = Pick<GmailConnections, 'read'> & { remove(calendar?: boolean): Promise<string | null> };
 const sessionCookie = 'greenline_admin';
 const lifespan = 8 * 60 * 60 * 1000;
 
@@ -18,6 +18,7 @@ function equal(left: string, right: string) {
 export function createDashboard(
   config: ReturnType<typeof loadConfig>, transport: typeof fetch,
   connections?: DashboardConnections, googleOAuth?: ReturnType<typeof createGoogleOAuth>,
+  sendBrief?: () => Promise<boolean>,
 ) {
   const app = express();
   app.disable('x-powered-by');
@@ -82,14 +83,20 @@ export function createDashboard(
   app.get('/dashboard', async (req, res) => {
     const [systemReady, mailbox] = await Promise.all([
       config.supabase ? supabaseReady(config.supabase, transport) : false,
-      connections?.read().then(connection => ({ email: connection?.email, unavailable: false }))
-        .catch(() => ({ email: undefined, unavailable: true })),
+      connections?.read().then(connection => ({
+        email: connection?.gmailEnabled === false ? undefined : connection?.email,
+        calendarEmail: connection?.calendarConnected ? connection.email : undefined, unavailable: false,
+      })).catch(() => ({ email: undefined, calendarEmail: undefined, unavailable: true })),
     ]);
     const nonce = randomBytes(18).toString('base64');
     res.set('Content-Security-Policy', `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; form-action 'self' https://accounts.google.com; frame-ancestors 'none'; base-uri 'none'`);
     res.send(dashboardPage({
-      config, systemReady, mailbox, nonce, csrf: res.locals.csrf, canConnect: !!googleOAuth, query: req.query,
+      config, systemReady, mailbox, nonce, csrf: res.locals.csrf, canConnect: !!googleOAuth, canSendBrief: !!sendBrief, query: req.query,
     }));
+  });
+  app.get('/oauth/google/calendar/start', async (req, res) => {
+    if (!googleOAuth) return res.redirect(303, '/dashboard?error=calendar');
+    await googleOAuth(req, res, new URL('http://localhost/oauth/google/calendar/start'), true);
   });
 
   app.use(form, (req, res, next) => {
@@ -106,13 +113,23 @@ export function createDashboard(
     if (!googleOAuth) return res.redirect(303, '/dashboard?error=google');
     await googleOAuth(req, res, new URL('http://localhost/oauth/google/start'), true);
   });
-  app.post('/dashboard/integrations/google/disconnect', async (_req, res) => {
-    if (!connections) return res.redirect(303, '/dashboard?error=disconnect');
+  app.post('/dashboard/integrations/calendar/send-brief', async (_req, res) => {
+    try {
+      if (await sendBrief?.()) return res.redirect(303, '/dashboard?brief_sent=calendar');
+    } catch {
+      console.error('Greenline could not send the dashboard Calendar brief');
+    }
+    return res.redirect(303, '/dashboard?error=brief');
+  });
+  app.post(['/dashboard/integrations/google/disconnect', '/dashboard/integrations/calendar/disconnect'], async (req, res) => {
+    const calendar = req.path.includes('/calendar/');
+    const failure = '/dashboard?error=' + (calendar ? 'calendar_disconnect' : 'disconnect');
+    if (!connections) return res.redirect(303, failure);
     let token;
     try {
-      token = await connections.remove();
+      token = await connections.remove(calendar);
     } catch {
-      return res.redirect(303, '/dashboard?error=disconnect');
+      return res.redirect(303, failure);
     }
     if (token) {
       try {
@@ -125,7 +142,7 @@ export function createDashboard(
         console.warn('Google token revocation did not complete');
       }
     }
-    return res.redirect(303, '/dashboard?disconnected=google');
+    return res.redirect(303, '/dashboard?disconnected=' + (calendar ? 'calendar' : 'google'));
   });
   const handleError: ErrorRequestHandler = (error, _req, res, next) => {
     if (res.headersSent) return next(error);

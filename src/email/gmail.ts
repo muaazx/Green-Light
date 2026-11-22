@@ -13,27 +13,29 @@ export function gmailDatabase(config: SupabaseConfig, secret: string, transport 
       method, redirect: 'error', signal: AbortSignal.timeout(8000),
       headers: {
         apikey: config.secretKey, 'Content-Type': 'application/json',
-        Prefer: method === 'POST' ? 'resolution=merge-duplicates,return=minimal' : 'return=representation',
+        Prefer: table === 'calendar_brief_claims' ? 'resolution=ignore-duplicates,return=representation'
+          : method === 'POST' && !table.startsWith('rpc/') ? 'resolution=merge-duplicates,return=minimal' : 'return=representation',
       },
       body: body && JSON.stringify(body),
     });
     if (!response.ok) throw new Error('Gmail storage request failed');
-    return response.status === 204 || method === 'POST' ? [] : response.json();
+    return response.status === 204 || (method === 'POST' && !table.startsWith('rpc/') && table !== 'calendar_brief_claims') ? [] : response.json();
   }
-  function decode(row: { credentials: string; email: string; expires_at: string; connected_at: string }): GmailConnection {
+  function decode(row: { credentials: string; email: string; expires_at: string; connected_at: string; gmail_enabled?: boolean; calendar_connected?: boolean; granted_scopes?: string[] }): GmailConnection {
       const [iv, tag, encrypted] = row.credentials.split('.').map((part: string) => Buffer.from(part, 'base64url'));
       const decipher = createDecipheriv('aes-256-gcm', key, iv);
       decipher.setAuthTag(tag);
       const tokens = JSON.parse(Buffer.concat([decipher.update(encrypted), decipher.final()]).toString('utf8'));
-      return { ...tokens, email: row.email, expiresAt: row.expires_at, connectedAt: row.connected_at, sealed: row.credentials };
+      return { ...tokens, email: row.email, expiresAt: row.expires_at, connectedAt: row.connected_at, sealed: row.credentials,
+        gmailEnabled: row.gmail_enabled, calendarConnected: row.calendar_connected, grantedScopes: row.granted_scopes };
   }
-  const connections: GmailConnections & { remove(): Promise<string | null> } = {
+  const connections: GmailConnections & { remove(calendar?: boolean): Promise<string | null> } = {
     async read() {
-      const [row] = await request('gmail_connection', { id: 'eq.1', select: 'email,credentials,expires_at,connected_at' });
+      const [row] = await request('gmail_connection', { id: 'eq.1', select: 'email,credentials,expires_at,connected_at,gmail_enabled,calendar_connected,granted_scopes' });
       return row ? decode(row) : null;
     },
-    async remove() {
-      const [row] = await request('gmail_connection', { id: 'eq.1', select: 'email,credentials,expires_at,connected_at' }, 'DELETE');
+    async remove(calendar = false) {
+      const row = await request('rpc/greenline_disconnect_google', {}, 'POST', { p_calendar: calendar });
       if (!row) return null;
       try {
         const connection = decode(row);
@@ -50,9 +52,12 @@ export function gmailDatabase(config: SupabaseConfig, secret: string, transport 
         accessToken: connection.accessToken, refreshToken: connection.refreshToken,
       })), cipher.final()]);
       const credentials = [iv, cipher.getAuthTag(), encrypted].map(part => part.toString('base64url')).join('.');
-      const row = { id: 1, email: connection.email, credentials, expires_at: connection.expiresAt, connected_at: connection.connectedAt };
+      const row = { credentials, expires_at: connection.expiresAt, granted_scopes: connection.grantedScopes ?? [] };
       if (!previousSeal) {
-        await request('gmail_connection', { on_conflict: 'id' }, 'POST', row);
+        await request('gmail_connection', { on_conflict: 'id' }, 'POST', {
+          ...row, id: 1, email: connection.email, connected_at: connection.connectedAt,
+          gmail_enabled: connection.gmailEnabled ?? true, calendar_connected: connection.calendarConnected ?? false,
+        });
         return;
       }
       const rows = await request('gmail_connection', { id: 'eq.1', credentials: 'eq.' + previousSeal }, 'PATCH', row);
@@ -61,6 +66,12 @@ export function gmailDatabase(config: SupabaseConfig, secret: string, transport 
   };
   return {
     connections,
+    async claimBrief(key: string) {
+      return (await request('calendar_brief_claims', {}, 'POST', { key })).length === 1;
+    },
+    async revisionSeen(id: string) {
+      return (await request('owner_edits', { whatsapp_message_id: 'eq.' + id, select: 'whatsapp_message_id', limit: '1' })).length > 0;
+    },
     async seen(id: string) {
       return (await request('incoming_emails', { gmail_message_id: 'eq.' + id, select: 'id', limit: '1' })).length > 0;
     },
@@ -115,25 +126,30 @@ function plainPart(part: GmailPart): GmailPart | undefined {
   }
 }
 
-type GmailPollDatabase = Omit<ReturnType<typeof gmailDatabase>, 'connections'> & { connections: GmailConnections };
+type GmailPollDatabase = Pick<ReturnType<typeof gmailDatabase>, 'seen' | 'skipped' | 'recordSkip'> & { connections: GmailConnections };
 
-export function createGmailProvider(config: GoogleConfig, db: GmailPollDatabase, transport = fetch): WorkflowProviders {
+export function createGoogleConnectionReader(config: GoogleConfig, store: GmailConnections, transport = fetch) {
   let refreshing: Promise<GmailConnection> | undefined;
-  async function connection(rejectedToken?: string) {
-    const current = await db.connections.read();
-    if (!current || current.email !== config.email) return null;
+  return async function connection(integration: 'gmail' | 'calendar', rejectedToken?: string) {
+    const current = await store.read();
+    if (!current || current.email !== config.email ||
+        (integration === 'calendar' ? !current.calendarConnected : current.gmailEnabled === false)) return null;
     if (Date.parse(current.expiresAt) > Date.now() + 60000 && current.accessToken !== rejectedToken) return current;
     refreshing ??= (async () => {
       const tokens = await googleTokens(config, {
         grant_type: 'refresh_token', refresh_token: current.refreshToken,
       }, transport, current.refreshToken);
-      const updated = { ...tokens, email: current.email, connectedAt: current.connectedAt };
-      await db.connections.save(updated, current.sealed);
+      const updated = { ...current, ...tokens, grantedScopes: tokens.grantedScopes ?? current.grantedScopes };
+      await store.save(updated, current.sealed);
       return updated;
     })().finally(() => { refreshing = undefined; });
     return refreshing;
-  }
+  };
+}
 
+export function createGmailProvider(config: GoogleConfig, db: GmailPollDatabase, transport = fetch,
+  readConnection = createGoogleConnectionReader(config, db.connections, transport)): WorkflowProviders {
+  const connection = (rejectedToken?: string) => readConnection('gmail', rejectedToken);
   async function call(path: string, initial: GmailConnection, body?: object) {
     const request = (token: string) => transport('https://gmail.googleapis.com/gmail/v1/users/me/' + path, {
       method: body ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(12000),

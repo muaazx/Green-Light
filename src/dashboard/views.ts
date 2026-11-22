@@ -32,16 +32,17 @@ export function loginPage(error?: string) {
 interface DashboardData {
   config: ReturnType<typeof loadConfig>;
   systemReady: boolean;
-  mailbox?: { email?: string; unavailable: boolean };
+  mailbox?: { email?: string; calendarEmail?: string; unavailable: boolean };
   canConnect: boolean;
+  canSendBrief: boolean;
   csrf: string;
   nonce: string;
-  query: { connected?: unknown; disconnected?: unknown; error?: unknown };
+  query: { connected?: unknown; disconnected?: unknown; error?: unknown; brief_sent?: unknown };
 }
 
 function mask(number?: string) { return number ? '•••• ' + escape(number.slice(-4)) : 'Not configured'; }
 
-export function dashboardPage({ config, systemReady, mailbox, canConnect, csrf, nonce, query }: DashboardData) {
+export function dashboardPage({ config, systemReady, mailbox, canConnect, canSendBrief, csrf, nonce, query }: DashboardData) {
   const form = (action: string, label: string, style = '', confirm = false) =>
     `<form action="${action}" method="post"${confirm ? ' data-disconnect' : ''}><input type="hidden" name="csrf" value="${csrf}"><button class="button ${style}">${label}</button></form>`;
   const pill = (label: string, type = '') => `<span class="pill ${type}">${label}</span>`;
@@ -50,6 +51,12 @@ export function dashboardPage({ config, systemReady, mailbox, canConnect, csrf, 
     <ul class="features">${features.map(feature => `<li>${feature}</li>`).join('')}</ul><div class="actions">${actions}</div></article>`;
   const flash = query.connected === 'google' ? 'Gmail connected.'
     : query.disconnected === 'google' ? 'Gmail disconnected.'
+    : query.connected === 'calendar' ? 'Google Calendar connected.'
+    : query.disconnected === 'calendar' ? 'Google Calendar disconnected.'
+    : query.brief_sent === 'calendar' ? 'Calendar brief sent to WhatsApp.'
+    : query.error === 'brief' ? 'Calendar brief could not be sent.'
+    : query.error === 'calendar_disconnect' ? 'Google Calendar could not be disconnected. Try again.'
+    : query.error === 'calendar' ? 'Google Calendar authorization did not complete. Try again.'
     : query.error === 'disconnect' ? 'Gmail could not be disconnected. Try again.'
     : query.error === 'mailbox' ? 'Choose the Gmail mailbox configured for Greenline.'
     : query.error === 'google' ? 'Gmail authorization did not complete. Try again.' : '';
@@ -59,6 +66,16 @@ export function dashboardPage({ config, systemReady, mailbox, canConnect, csrf, 
       (mailbox?.email || mailbox?.unavailable ? form('/dashboard/integrations/google/disconnect', 'Disconnect', 'danger', true) : '')
     : '<button class="button" disabled>Connect Gmail</button>';
   const comingSoon = '<button class="button" disabled>Coming Soon</button>';
+  const calendarBadge = mailbox?.unavailable ? pill('Unavailable', 'warn')
+    : mailbox?.calendarEmail ? pill('Connected', 'good') : pill('Disconnected');
+  const calendarActions = canConnect
+    ? `<a class="button primary" href="/oauth/google/calendar/start">${mailbox?.calendarEmail ? 'Reconnect' : 'Connect Calendar'}</a>` +
+      (mailbox?.calendarEmail
+        ? (canSendBrief ? form('/dashboard/integrations/calendar/send-brief', 'Send Brief Now') : '<button class="button" disabled>Send Brief Now</button>') +
+          form('/dashboard/integrations/calendar/disconnect', 'Disconnect', 'danger', true)
+        : '')
+    : '<button class="button" disabled>Connect Calendar</button>';
+  const schedule = `${String(config.calendar.hour).padStart(2, '0')}:00 ${escape(config.calendar.timezone)}`;
   return page('Connections', `<main class="shell"><header class="top">${brand}<div class="top-actions">
   ${systemReady ? pill('System online', 'good') : pill('System unavailable', 'warn')}${form('/logout', 'Sign Out')}</div></header>
   <section class="intro"><h1>Connections</h1><p>Manage your inbox and see what each integration can do.</p></section>
@@ -71,13 +88,15 @@ export function dashboardPage({ config, systemReady, mailbox, canConnect, csrf, 
     `WhatsApp owner ${mask(config.whatsappSend?.ownerId)} · SMS recipient ${mask(config.twilio?.to)} · SMS sender ${config.twilio?.service ? 'Messaging Service' : mask(config.twilio?.from)}`, [
     'Approve, edit, or reject interactive draft cards', 'Revise a draft in two steps over WhatsApp', 'Get Twilio SMS alerts for gas, water, and other urgent leaks',
   ], pill('Managed by Operator'))}
-  ${card('Google Calendar', pill('Phase 2 — Upcoming'), 'Morning Schedule Brief', [
+  ${card('Google Calendar', calendarBadge, mailbox?.calendarEmail ? `${escape(mailbox.calendarEmail)} · ${schedule}` : 'Morning Schedule Brief', [
     'Daily morning agenda summary on WhatsApp', 'Appointment conflicts and travel buffer detection',
-  ], comingSoon)}
+  ], calendarActions)}
   ${card('LinkedIn Publishing', pill('Phase 2 — Upcoming'), 'Social Content Assistant', [
     'Draft French or English posts from job-site notes or photos', 'Approve posts on WhatsApp before publishing',
   ], comingSoon)}
-  </section></main><script nonce="${nonce}">document.querySelector('[data-disconnect]')?.addEventListener('submit',function(event){
-    if(!window.confirm('Disconnect the Gmail account from Greenline?')) event.preventDefault();
+  </section></main><script nonce="${nonce}">document.querySelectorAll('[data-disconnect]').forEach(function(form){
+    form.addEventListener('submit',function(event){
+      if(!window.confirm('Disconnect this integration from Greenline?')) event.preventDefault();
+    });
   });</script>`);
 }

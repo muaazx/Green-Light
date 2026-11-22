@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
@@ -6,15 +7,22 @@ import { createBackend } from '../src/backend.ts';
 import { loadConfig } from '../src/config.ts';
 import { createGmailProvider, gmailDatabase } from '../src/email/gmail.ts';
 
-test('dashboard login, Gmail connection, disconnect, and logout work behind the HTTPS proxy', async t => {
+test('dashboard Gmail and Calendar controls and signed agenda commands work behind the HTTPS proxy', async t => {
   const config = loadConfig({
     GOOGLE_CLIENT_ID: 'fictional-client', GOOGLE_CLIENT_SECRET: 'fictional-secret',
     GOOGLE_REDIRECT_URI: 'https://greenlight-agent.onrender.com/oauth/google/callback',
     GMAIL_ACCOUNT_EMAIL: 'owner@example.test', GMAIL_OWNER_PASSWORD: 'test-owner-password',
     SUPABASE_URL: 'https://greenlinetest.supabase.co', SUPABASE_SECRET_KEY: 'sb_secret_fictional',
+    META_APP_SECRET: 'fictional-meta', WHATSAPP_VERIFY_TOKEN: 'fictional-verify', WHATSAPP_PHONE_NUMBER_ID: '1234',
+    WHATSAPP_OWNER_ID: '15555550100', WHATSAPP_ACCESS_TOKEN: 'fictional-token', MORNING_BRIEF_HOUR: '23',
   });
-  let row: object | undefined;
+  let row: { gmail_enabled: boolean; calendar_connected: boolean } | undefined;
   let revoked: string | null = null;
+  const claims = new Set<string>();
+  let briefs = 0;
+  let editing = false;
+  let editedMessage: string | undefined;
+  let grantCalendar = false;
   const transport: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
     switch (url.hostname) {
@@ -24,18 +32,55 @@ test('dashboard login, Gmail connection, disconnect, and logout work behind the 
           return new Response(null, { status: 503 });
         }
         return Response.json({ access_token: 'example-access', refresh_token: 'example-refresh', expires_in: 3600,
-          scope: 'https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.send' });
+          scope: 'https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.send' +
+            (grantCalendar ? ' https://www.googleapis.com/auth/calendar.readonly' : '') });
+      case 'www.googleapis.com':
+        assert.equal(url.pathname, '/calendar/v3/calendars/primary/events');
+        return Response.json({ items: [] });
+      case 'graph.facebook.com':
+        assert.match(String(init?.body), /Aucun rendez-vous/);
+        return Response.json({ messages: [{ id: 'wamid.brief-' + ++briefs }] });
       case 'gmail.googleapis.com':
-        return Response.json({ emailAddress: 'owner@example.test' });
+        return Response.json({ emailAddress: 'owner@example.test', messages: [] });
       case 'greenlinetest.supabase.co':
         if (init?.method === 'HEAD') return new Response(null, { status: 200 });
+        if (url.pathname.endsWith('/greenline_claim_delivery')) return Response.json(null);
+        if (url.pathname.endsWith('/greenline_expire_deliveries')) return Response.json([]);
+        if (url.pathname.endsWith('/greenline_owner_event')) {
+          if (!editing) return Response.json('ignored');
+          editing = false;
+          editedMessage = JSON.parse(String(init?.body)).p_message_id;
+          return Response.json('recorded');
+        }
+        if (url.pathname.endsWith('/owner_edits')) {
+          return Response.json(url.searchParams.get('whatsapp_message_id') === 'eq.' + editedMessage ? [{}] : []);
+        }
+        if (url.pathname.endsWith('/calendar_brief_claims')) {
+          const { key } = JSON.parse(String(init?.body));
+          if (key.startsWith('command:') && !claims.has(key)) {
+            claims.add(key);
+            return Response.json([{ key }]);
+          }
+          return Response.json([]);
+        }
+        if (url.pathname.endsWith('/greenline_disconnect_google')) {
+          const { p_calendar } = JSON.parse(String(init?.body));
+          if (!row) return Response.json(null);
+          if (p_calendar ? row.gmail_enabled : row.calendar_connected) {
+            if (p_calendar) row.calendar_connected = false;
+            else row.gmail_enabled = false;
+            return Response.json(null);
+          }
+          const previous = row;
+          row = undefined;
+          return Response.json(previous);
+        }
         assert.equal(url.pathname, '/rest/v1/gmail_connection');
         if (init?.method === 'POST') {
           row = JSON.parse(String(init.body));
           return new Response(null, { status: 204 });
         }
         const rows = row ? [row] : [];
-        if (init?.method === 'DELETE') row = undefined;
         return Response.json(rows);
       default: assert.fail('Unexpected dependency');
     }
@@ -78,6 +123,8 @@ test('dashboard login, Gmail connection, disconnect, and logout work behind the 
   assert.match(disconnected, />Disconnected</);
   assert.match(disconnected, />Connect Gmail</);
   assert.match(disconnected, /Google Calendar.*LinkedIn Publishing/s);
+  assert.match(disconnected, />Connect Calendar</);
+  assert.equal((await get('/oauth/google/calendar/start')).headers.get('location'), '/login');
   const csrf = /name="csrf" value="([^"]+)"/.exec(disconnected)![1];
   const start = await post('/dashboard/integrations/google/connect', { csrf }, session);
   const consent = new URL(start.headers.get('location')!);
@@ -90,6 +137,38 @@ test('dashboard login, Gmail connection, disconnect, and logout work behind the 
   assert.match(connected, /owner@example.test/);
   assert.match(connected, />Reconnect</);
   assert.doesNotMatch(connected, /example-(access|refresh)|fictional-secret/);
+  const calendar = await get('/oauth/google/calendar/start', session);
+  const calendarConsent = new URL(calendar.headers.get('location')!);
+  assert.match(calendarConsent.searchParams.get('scope')!, /calendar\.readonly/);
+  assert.equal(calendarConsent.searchParams.get('include_granted_scopes'), 'true');
+  grantCalendar = true;
+  const calendarCallback = await get('/oauth/google/callback?code=fictional&state=' + calendarConsent.searchParams.get('state'),
+    calendar.headers.get('set-cookie')!.split(';')[0]);
+  assert.equal(calendarCallback.headers.get('location'), '/dashboard?connected=calendar');
+  assert.match(await (await get('/dashboard?connected=calendar', session)).text(), /Google Calendar connected/);
+  const sendPath = '/dashboard/integrations/calendar/send-brief';
+  assert.equal((await post(sendPath, {}, session)).status, 403);
+  assert.equal((await post(sendPath, { csrf }, session)).headers.get('location'), '/dashboard?brief_sent=calendar');
+  const message = (id: string, text: string, from = '15555550100') => {
+    const body = JSON.stringify({ object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'messages', value: { metadata: { phone_number_id: '1234' },
+      messages: [{ id, from, type: 'text', text: { body: text } }],
+    } }] }] });
+    const signature = createHmac('sha256', 'fictional-meta').update(body).digest('hex');
+    return fetch(base + '/webhooks/whatsapp', { method: 'POST', headers: { 'X-Hub-Signature-256': 'sha256=' + signature }, body });
+  };
+  assert.equal((await message('wamid.one', ' AgEndA ')).status, 200);
+  assert.equal((await message('wamid.one', 'agenda')).status, 200);
+  assert.equal((await message('wamid.two', 'brief')).status, 200);
+  assert.equal((await message('wamid.stranger', 'brief', '15555550101')).status, 200);
+  editing = true;
+  assert.equal((await message('wamid.edit', 'brief')).status, 200);
+  assert.equal((await message('wamid.edit', 'brief')).status, 200);
+  assert.equal(briefs, 3);
+  const calendarDisconnect = '/dashboard/integrations/calendar/disconnect';
+  assert.equal((await post(calendarDisconnect, {}, session)).status, 403);
+  assert.equal((await post(calendarDisconnect, { csrf }, session)).headers.get('location'), '/dashboard?disconnected=calendar');
+  assert.equal(revoked, null);
+  assert.deepEqual([row?.gmail_enabled, row?.calendar_connected], [true, false]);
   assert.equal((await post('/dashboard/integrations/google/disconnect', {}, session)).status, 403);
   const disconnect = await post('/dashboard/integrations/google/disconnect', { csrf }, session);
   assert.equal(disconnect.headers.get('location'), '/dashboard?disconnected=google');

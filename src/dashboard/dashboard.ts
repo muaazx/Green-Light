@@ -5,6 +5,7 @@ import type { createGoogleOAuth, GmailConnections } from '../email/google-oauth.
 import { supabaseReady } from '../supabase.ts';
 import { normalizePhone, type recipientStore } from '../recipients.ts';
 import { LinkedInOAuthError, type linkedinOAuth } from '../linkedin/oauth.ts';
+import type { alertStorage } from '../alerts.ts';
 import { dashboardPage, legalPage, loginPage } from './views.ts';
 
 export type DashboardConnections = Pick<GmailConnections, 'read'> & { remove(calendar?: boolean): Promise<string | null> };
@@ -23,6 +24,7 @@ export function createDashboard(
   sendBrief?: () => Promise<boolean>,
   recipients?: ReturnType<typeof recipientStore>,
   linkedin?: ReturnType<typeof linkedinOAuth>,
+  alerts?: ReturnType<typeof alertStorage>,
 ) {
   const app = express();
   app.disable('x-powered-by');
@@ -97,7 +99,7 @@ export function createDashboard(
   });
   app.get('/connect', (_req, res) => res.redirect('/dashboard'));
   app.get('/dashboard', async (req, res) => {
-    const [systemReady, mailbox, phones, linkedinProfile] = await Promise.all([
+    const [systemReady, mailbox, phones, linkedinProfile, alertPreferences] = await Promise.all([
       config.supabase ? supabaseReady(config.supabase, transport) : false,
       connections?.read().then(connection => ({
         email: connection?.gmailEnabled === false ? undefined : connection?.email,
@@ -105,6 +107,7 @@ export function createDashboard(
       })).catch(() => ({ email: undefined, calendarEmail: undefined, unavailable: true })),
       recipients?.resolve().catch(() => null),
       linkedin?.profile().catch(() => null),
+      alerts?.preferences().catch(() => undefined),
     ]);
     const nonce = randomBytes(18).toString('base64');
     res.set('Content-Security-Policy', `default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'nonce-${nonce}'; form-action 'self' https://accounts.google.com; frame-ancestors 'none'; base-uri 'none'`);
@@ -112,6 +115,7 @@ export function createDashboard(
       config, systemReady, mailbox, nonce, csrf: res.locals.csrf, canConnect: !!googleOAuth, canSendBrief: !!sendBrief, query: req.query,
       phones, canManagePhones: !!recipients && phones !== null,
       linkedinProfile, canConnectLinkedin: !!linkedin,
+      alertPreferences,
     }));
   });
   app.get('/oauth/google/calendar/start', async (req, res) => {
@@ -188,6 +192,20 @@ export function createDashboard(
   app.post('/logout', (req, res) => {
     res.clearCookie(sessionCookie, cookieOptions(req));
     res.redirect(303, '/login');
+  });
+  app.post('/dashboard/alerts/preferences', async (req, res) => {
+    if (!alerts) return res.redirect(303, '/dashboard?error=alert_preferences');
+    try {
+      await alerts.save({
+        pre_job_alerts_enabled: req.body?.pre_job_alerts_enabled === 'on',
+        eod_recap_enabled: req.body?.eod_recap_enabled === 'on',
+        pending_draft_nudges_enabled: req.body?.pending_draft_nudges_enabled === 'on',
+        urgent_sms_alerts_enabled: req.body?.urgent_sms_alerts_enabled === 'on',
+      });
+      return res.redirect(303, '/dashboard?connected=alerts');
+    } catch {
+      return res.redirect(303, '/dashboard?error=alert_preferences');
+    }
   });
   app.post('/dashboard/integrations/linkedin/disconnect', async (_req, res) => {
     if (!linkedin) return res.redirect(303, linkedFailure);

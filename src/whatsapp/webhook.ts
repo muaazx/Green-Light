@@ -7,7 +7,7 @@ import type { ResolveRecipients } from '../recipients.ts';
 
 const probeActions = ['approve', 'edit', 'reject'] as const;
 type ProbeAction = typeof probeActions[number];
-export type WhatsAppOwnerHandler = (event: OwnerEvent) => Promise<OwnerEventResult | 'brief_sent'>;
+export type WhatsAppOwnerHandler = (event: OwnerEvent) => Promise<OwnerEventResult | 'brief_sent' | 'help_sent'>;
 const draftButton = /^greenline-draft:([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}):(approve|edit|reject)$/;
 const postButton = /^greenline-post:([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}):(publish|edit|reject)$/;
 const socialMedia = ['image', 'video', 'document', 'audio'];

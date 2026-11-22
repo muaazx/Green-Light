@@ -3,6 +3,7 @@ import type { loadConfig } from '../config.ts';
 import type { Recipients } from '../recipients.ts';
 import { integrationIcons } from './integration-icons.ts';
 import type { Connection } from '../linkedin/storage.ts';
+import type { AlertPreferences } from '../alerts.ts';
 import { privacySections, termsSections, type LegalKind, type LegalLanguage, type LegalOperator } from './legal.ts';
 
 const styles = `
@@ -99,6 +100,9 @@ h1 { font: 700 1.5rem/1.25 var(--heading); letter-spacing: -.025em; }
 }
 .check-line { display: flex; align-items: center; gap: 8px; }
 .check-line input { accent-color: #087b56; margin: 0; }
+.alert-preferences { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: .84375rem; }
+.alert-preferences summary { cursor: pointer; font-weight: 600; }
+.alert-preferences form { display: grid; justify-items: start; gap: 8px; margin-top: 10px; }
 .sms-field { display: grid; gap: 4px; }
 .phone-buttons { flex-wrap: wrap; }
 .phone-form[data-edit]:not([hidden]), .sms-field:not([hidden]) { animation: reveal 160ms ease-out; }
@@ -222,6 +226,7 @@ interface DashboardData {
   canManagePhones: boolean;
   linkedinProfile?: Connection | null;
   canConnectLinkedin?: boolean;
+  alertPreferences?: AlertPreferences;
   phones?: Recipients | null;
   csrf: string;
   nonce: string;
@@ -231,7 +236,7 @@ interface DashboardData {
 function mask(number?: string) { return number ? '•••• ' + escape(number.slice(-4)) : 'Not configured'; }
 
 export function dashboardPage({ config, systemReady, mailbox, canConnect, canSendBrief, canManagePhones, phones,
-  linkedinProfile, canConnectLinkedin, csrf, nonce, query }: DashboardData) {
+  linkedinProfile, canConnectLinkedin, alertPreferences, csrf, nonce, query }: DashboardData) {
   const form = (action: string, label: string, style = '', confirm = false) =>
     `<form action="${action}" method="post"${confirm ? ' data-disconnect' : ''}><input type="hidden" name="csrf" value="${csrf}"><button class="button ${style}">${label}</button></form>`;
   const pill = (label: string, type = '') => `<span class="pill ${type}">${label}</span>`;
@@ -252,10 +257,12 @@ export function dashboardPage({ config, systemReady, mailbox, canConnect, canSen
     : query.connected === 'whatsapp' ? 'WhatsApp and urgent SMS numbers saved.'
     : query.disconnected === 'whatsapp' ? 'WhatsApp and urgent SMS disconnected.'
     : query.connected === 'linkedin' ? 'LinkedIn connected.'
+    : query.connected === 'alerts' ? 'Alert preferences saved.'
     : query.disconnected === 'linkedin' ? 'LinkedIn disconnected.'
     : query.error === 'linkedin_oauth' && !linkedinProfile ? 'LinkedIn could not be updated. Try again.'
     : query.error === 'invalid_whatsapp_phone' ? 'Enter an international phone number starting with +, followed by 8 to 15 digits.'
     : query.error === 'whatsapp_settings' ? 'Phone settings could not be saved. Try again.'
+    : query.error === 'alert_preferences' ? 'Alert preferences could not be saved. Try again.'
     : query.error === 'brief' ? 'Calendar brief could not be sent.'
     : query.error === 'calendar_disconnect' ? 'Google Calendar could not be disconnected. Try again.'
     : query.error === 'calendar' ? 'Google Calendar authorization did not complete. Try again.'
@@ -278,7 +285,7 @@ export function dashboardPage({ config, systemReady, mailbox, canConnect, canSen
     : '<button class="button" disabled>Connect Calendar</button>';
   const schedule = `${String(config.calendar.hour).padStart(2, '0')}:00 ${escape(config.calendar.timezone)}`;
   const whatsappActive = !!config.whatsappSend && !!phones?.whatsapp;
-  const smsActive = !!config.twilio && !!phones?.sms;
+  const smsActive = !!config.twilio && !!phones?.sms && alertPreferences?.urgent_sms_alerts_enabled !== false;
   const linkedinActive = !!linkedinProfile && Date.parse(linkedinProfile.linkedin_expires_at) > Date.now();
   const linkedinBadge = linkedinActive ? pill('● Connected', 'good') : linkedinProfile ? pill('Reconnect required', 'warn')
     : linkedinProfile === null ? pill('Unavailable', 'warn') : pill('Disconnected');
@@ -319,6 +326,15 @@ export function dashboardPage({ config, systemReady, mailbox, canConnect, canSen
       form('/dashboard/integrations/whatsapp/disconnect', 'Disconnect', 'danger', true) : '';
   const phoneIdentity = phones?.whatsapp ? `Connected to ${mask(phones.whatsapp)}` : 'No WhatsApp number connected';
   const smsIdentity = phones?.sms && phones.sms !== phones.whatsapp ? ` · SMS ${mask(phones.sms)}` : '';
+  const alertForm = alertPreferences ? `<details class="alert-preferences"><summary>Alert preferences</summary>
+    <form action="/dashboard/alerts/preferences" method="post"><input type="hidden" name="csrf" value="${csrf}">
+    ${([
+      ['pre_job_alerts_enabled', `Pre-Job Reminders (${alertPreferences.pre_job_lead_minutes} min before)`],
+      ['eod_recap_enabled', `End-of-Day Recap (${String(alertPreferences.eod_recap_hour).padStart(2, '0')}:00)`],
+      ['pending_draft_nudges_enabled', 'Pending Draft Reminders'],
+      ['urgent_sms_alerts_enabled', 'Urgent SMS Alerts'],
+    ] as const).map(([name, label]) => `<label class="check-line"><input type="checkbox" name="${name}"${alertPreferences[name] ? ' checked' : ''}> ${label}</label>`).join('')}
+    <button class="button" type="submit">Save alerts</button></form></details>` : '';
   const headerStatus = systemReady
     ? pill('<span class="status-long">● Assistant active</span><span class="status-short">• Active</span>', 'good')
     : pill('<span class="status-long">System unavailable</span><span class="status-short">Offline</span>', 'warn');
@@ -337,7 +353,7 @@ export function dashboardPage({ config, systemReady, mailbox, canConnect, canSen
   ], gmailActions)}
   ${card('WhatsApp & Urgent SMS', 'Draft approvals & leak alerts', 'whatsapp', phoneBadge, phoneIdentity + smsIdentity, [
     'Approve, edit, or decline email drafts on WhatsApp', 'Request quick draft changes in plain words', 'Receive instant SMS alerts for urgent leaks',
-  ], phoneActions, canManagePhones ? phoneForm : '')}
+  ], phoneActions, (canManagePhones ? phoneForm : '') + alertForm)}
   ${card('Google Calendar', 'Morning Schedule Brief', 'calendar', calendarBadge, mailbox?.calendarEmail ? `${escape(mailbox.calendarEmail)} · ${schedule}` : 'No calendar connected', [
     'Sends your daily schedule to WhatsApp each morning', 'Flags overlapping appointments and tight travel times',
   ], calendarActions)}

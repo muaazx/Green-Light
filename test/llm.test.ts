@@ -99,6 +99,7 @@ test('intake uses the model draft while local urgency and French fallback surviv
     async claimDelivery() { return null; },
     async finishDelivery() { return false; },
     async expireDeliveries() { return []; },
+    async emailEditContext() { return null; },
   };
   const responses = [geminiResult(JSON.stringify(suggestion)), new Response('upstream echoed fictional-gemini-key', { status: 404 }),
     geminiResult(JSON.stringify(suggestion))];

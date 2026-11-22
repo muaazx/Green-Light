@@ -13,13 +13,20 @@ export interface GmailConnections {
 const scopes = ['readonly', 'send', 'modify'].map(scope => 'https://www.googleapis.com/auth/gmail.' + scope);
 const calendarScope = 'https://www.googleapis.com/auth/calendar.readonly';
 const cookieName = 'greenline_google_oauth';
+export class GoogleTokenError extends Error {
+  status: number;
+  constructor(status: number) {
+    super('Google token exchange failed');
+    this.status = status;
+  }
+}
 
 export async function googleTokens(config: GoogleConfig, params: Record<string, string>, transport: typeof fetch, previousRefresh?: string): Promise<GoogleTokens> {
   const response = await transport('https://oauth2.googleapis.com/token', {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
     body: new URLSearchParams({ client_id: config.clientId, client_secret: config.clientSecret, ...params }),
   });
-  if (!response.ok) throw new Error('Google token exchange failed');
+  if (!response.ok) throw new GoogleTokenError(response.status);
   const data = await response.json();
   const refreshToken = data.refresh_token || previousRefresh;
   if (typeof data.access_token !== 'string' || !data.access_token || typeof refreshToken !== 'string' ||

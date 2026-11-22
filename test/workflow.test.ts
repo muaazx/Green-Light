@@ -30,7 +30,8 @@ async function localDatabase(t: TestContext) {
   await db.exec('create role anon; create role authenticated; create role service_role bypassrls');
   for (const migration of ['202611190001_demo_foundation', '202611200001_demo_workflows', '202611200002_whatsapp_edit_prompts',
     '202611210001_gmail_connection', '202611210002_gmail_poll_window', '202611210003_whatsapp_owner_receipts',
-    '202611220001_urgent_sms_context', '202611220004_owner_recipients', '202611220006_gmail_intent']) {
+    '202611220001_urgent_sms_context', '202611220004_owner_recipients', '202611220005_linkedin',
+    '202611220006_gmail_intent', '202611220007_linkedin_media', '202611230001_operations_alerts']) {
     const sql = await readFile(new URL(`../supabase/migrations/${migration}.sql`, import.meta.url), 'utf8');
     await db.exec(sql);
   }
@@ -42,6 +43,7 @@ async function localDatabase(t: TestContext) {
     assert.equal(url.origin, supabase.url);
     assert.equal(new Headers(init?.headers).get('apikey'), supabase.secretKey);
     if (init?.method === 'HEAD') return new Response(null, { status: 200 });
+    if (url.pathname.endsWith('/alert_preferences')) return Response.json([]);
     if (url.pathname.endsWith('/owner_recipients')) {
       if (init?.method !== 'POST') return Response.json((await db.query('select * from public.owner_recipients')).rows);
       const { whatsapp_connected, whatsapp_phone, sms_phone } = JSON.parse(String(init.body));
@@ -102,6 +104,12 @@ test('Live Gmail review requires actionable Gemini output and stores the reason 
   assert.deepEqual(marked, ['quote', 'booking', 'leak']);
   assert.equal(alerts.length, 1);
   assert.equal(cards.length, 3);
+  const snapshot = (await db.query<{ result: { pendingEmail: number; nudges: { sender: string }[] } }>(
+    "select public.greenline_alert_snapshot('2000-01-01','2099-01-01','2099-01-01','15550100001') as result",
+  )).rows[0].result;
+  assert.equal(snapshot.pendingEmail, 3);
+  assert.equal(snapshot.nudges.length, 3);
+  assert.ok(snapshot.nudges.every(nudge => nudge.sender === 'Fictional Client'));
   assert.match(cards[0], /Devis de pompe à chaleur.*quelle est la superficie/s);
   assert.match(cards[1], /Rendez-vous demandé.*Which weekday/s);
   assert.match(cards[2], /Fuite active signalée.*job-site address/s);
@@ -240,7 +248,7 @@ test('urgent email intake sends one Twilio alert, persists its SID, and reports 
   }
   await workflow.runCycle();
   assert.equal(messages.length, 2);
-  assert.match(messages[0], /client@example.test.*Possible leak or flooding.*Water leak/);
+  assert.match(messages[0], /GREENLINE URGENT.*client@example.test.*Possible leak or flooding/);
   assert.ok(messages[0].length < 320);
   assert.deepEqual((await db.query("select status, provider_message_id from public.delivery_jobs where kind = 'urgent_sms' order by created_at")).rows,
     [{ status: 'sent', provider_message_id: sid }, { status: 'failed', provider_message_id: null }]);
@@ -329,13 +337,14 @@ async function setup(t: TestContext, fixtures: IncomingEmail[], rejectSms?: Erro
   return { db, workflow, sent, prompts, replies, receipts, order, issues, tap, revision };
 }
 
-test('Cloud API sends one edit prompt and one Draft v2 after an unquoted owner reply', async t => {
+test('Cloud API sends one edit prompt and an updated draft after an unquoted owner reply', async t => {
   const { db, supabase, transport: sqlTransport } = await localDatabase(t);
   const config = loadConfig({
     SUPABASE_URL: supabase.url, SUPABASE_SECRET_KEY: supabase.secretKey,
     META_APP_SECRET: appSecret, WHATSAPP_VERIFY_TOKEN: 'fictional-verify',
     WHATSAPP_PHONE_NUMBER_ID: phoneNumberId, WHATSAPP_OWNER_ID: ownerNumber,
     WHATSAPP_ACCESS_TOKEN: 'fictional-cloud-token',
+    MORNING_BRIEF_LANGUAGE: 'en',
   });
   const calls: string[] = [];
   const outboundId = 'wamid.greenline-demo-1';
@@ -386,7 +395,7 @@ test('Cloud API sends one edit prompt and one Draft v2 after an unquoted owner r
     await waitFor(async () => (await jobs())[0]?.status === 'sent');
     assert.deepEqual(await jobs(), [{ kind: 'draft_review', status: 'sent', provider_message_id: outboundId }]);
     assert.equal(cards.length, 1);
-    assert.match(cards[0].body.text, /Subject: Re: Fictional quote/);
+    assert.match(cards[0].body.text, /Subject:\* Re: Fictional quote/);
     const buttons = cards[0].action.buttons;
     assert.deepEqual(buttons.map(button => button.reply.title), ['Approve', 'Edit', 'Reject']);
     assert.ok(buttons.every(button => button.type === 'reply'));
@@ -415,7 +424,7 @@ test('Cloud API sends one edit prompt and one Draft v2 after an unquoted owner r
     await webhook([edit]);
     await waitFor(async () => (await jobs()).some(job => job.kind === 'edit_prompt' && job.status === 'sent'));
     assert.deepEqual(prompts, [
-      'Reply with your replacement draft text (max 400 characters). You can quote this prompt or the original draft card.',
+      '✏️ *What would you like to send?*\nPaste your exact reply (up to 400 characters).',
     ]);
     assert.equal(cards.length, 1);
     const reply = { id: 'wamid.owner-replacement', from: ownerNumber, type: 'text', text: { body: 'Replacement draft text.' } };
@@ -425,7 +434,7 @@ test('Cloud API sends one edit prompt and one Draft v2 after an unquoted owner r
     await webhook([reply]);
     await waitFor(async () => (await jobs()).some(job => job.provider_message_id === 'wamid.greenline-demo-2'));
     assert.equal(cards.length, 2);
-    assert.match(cards[1].body.text, /Draft v2[\s\S]*Replacement draft text\./);
+    assert.match(cards[1].body.text, /Updated reply[\s\S]*Replacement draft text\./);
     assert.equal((await jobs()).some(job => job.kind === 'email_reply'), false);
     await webhook([{
       id: 'wamid.owner-approve', from: ownerNumber, type: 'interactive', context: { id: 'wamid.greenline-demo-2' },
@@ -459,7 +468,7 @@ test('quote intake, owner editing, fresh approval, Gmail delivery and replay pro
   assert.equal(sent.length, 1);
   assert.equal(replies.length, 0);
   const [original] = sent;
-  assert.match(original.card.text, /To: client@example.test\nSubject: Re: Quote request/);
+  assert.match(original.card.text, /From:\* Fictional Client \(client@example.test\)\n\*Subject:\* Re: Quote request/);
   assert.match(original.card.text, /Thanks for asking for a quote/);
   await assert.rejects(db.exec(`
     insert into public.delivery_jobs (email_id, draft_version_id, kind)
@@ -476,7 +485,7 @@ test('quote intake, owner editing, fresh approval, Gmail delivery and replay pro
   assert.equal(await tap(original, 'Edit', 'owner-edit-1'), 200);
   await workflow.runCycle();
   assert.equal(prompts.length, 1);
-  assert.match(prompts[0].text, /replacement draft text \(max 400 characters\)/);
+  assert.match(prompts[0].text, /Paste your exact reply/);
   await revision(original, 'owner-too-long', 'x'.repeat(401));
   await revision(prompts[0], 'owner-revision-1', 'Thanks. Could you send the room dimensions?');
   await revision(original, 'owner-revision-1', 'Thanks. Could you send the room dimensions?');
@@ -485,7 +494,7 @@ test('quote intake, owner editing, fresh approval, Gmail delivery and replay pro
   assert.equal(sent.length, 2);
   assert.equal(replies.length, 0);
   const updated = sent[1];
-  assert.match(updated.card.text, /Draft v2[\s\S]*Thanks. Could you send the room dimensions\?/);
+  assert.match(updated.card.text, /Updated reply[\s\S]*Thanks. Could you send the room dimensions\?/);
   await Promise.all([
     tap(updated, 'Approve', 'owner-approve-2'),
     tap(updated, 'Approve', 'owner-approve-2'),
@@ -495,8 +504,8 @@ test('quote intake, owner editing, fresh approval, Gmail delivery and replay pro
   await workflow.runCycle();
   assert.equal(replies.length, 1);
   assert.deepEqual(receipts.slice().sort(), [
-    'Sent reply to client@example.test (Re: Quote request).',
-    'This draft was already approved.',
+    '✅ *Email sent* to Fictional Client (client@example.test) (Re: Quote request).',
+    '✅ This draft was already approved.',
   ]);
   assert.deepEqual((await db.query("select status, provider_message_id from public.delivery_jobs where kind = 'email_reply'")).rows,
     [{ status: 'sent', provider_message_id: 'gmail-reply-1' }]);
@@ -529,8 +538,8 @@ test('water leak alerts the owner once before review and rejection sends no clie
   assert.deepEqual(order, ['sms', 'review', 'review']);
   assert.equal(replies.length, 0);
   assert.deepEqual(receipts, [
-    'Draft discarded (client@example.test — Re: Quote for a water leak).',
-    'This draft was already rejected.',
+    '🗑️ *Draft discarded.* Nothing was sent.',
+    '🗑️ This draft was already discarded.',
   ]);
   const other = sent.find(review => review.card.text.includes('Thanks for your time'));
   assert.ok(other);
@@ -552,7 +561,7 @@ test('a definitive Gmail rejection queues exactly one failure receipt', async t 
   await tap(sent[0], 'Approve', 'failed-reply-approval');
   await workflow.runCycle();
   assert.equal(replies.length, 1);
-  assert.deepEqual(receipts, ['Failed to send reply to client@example.test (Re: Repair inquiry). Check Render logs.']);
+  assert.deepEqual(receipts, ['⚠️ *Email could not be sent* to Fictional Client (client@example.test) (Re: Repair inquiry). Check Gmail in Greenline.']);
   assert.deepEqual((await db.query("select status from public.delivery_jobs where kind = 'email_reply'")).rows, [{ status: 'failed' }]);
 });
 

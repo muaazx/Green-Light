@@ -1,6 +1,7 @@
 import { bareEmail } from '../email/gmail-message.ts';
 import type { DraftLanguage } from '../llm/provider.ts';
 import type { Category, DraftContent, IncomingEmail } from './store.ts';
+import { compact } from '../messages.ts';
 
 const urgent = /\b(?:urgent|emergency|asap|flood(?:ing|ed)?|(?:burst|broken|leaking) pipes?|(?:water|gas) leak(?:ing|age)?|leak(?:ing|age)?|breakdown|(?:boiler|heating|equipment) (?:has )?(?:failed|broken|down|stopped working)|fuite(?: d['’]eau)?|inondation|panne|urgence)\b/iu;
 const quote = /\b(?:quot(?:e|ation)|estimat(?:e|ion)|pricing|price|devis|tarif)\b/iu;
@@ -43,6 +44,8 @@ export function prepareEmail(email: IncomingEmail): {
   };
   try {
     normalized.sender = bareEmail(email.sender);
+    const label = email.sender.match(/^([^<>]+)\s*<[^<>]+>\s*$/)?.[1]?.trim().replace(/^"|"$/g, '');
+    if (label) normalized.senderLabel = compact(label);
   } catch {
     return { email: normalized, category, language, draft: null };
   }

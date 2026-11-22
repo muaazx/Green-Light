@@ -56,6 +56,12 @@ Apply [the Calendar migration](supabase/migrations/202611220003_calendar.sql), e
 
 With WhatsApp sending configured, the worker sends one brief per local date starting at `MORNING_BRIEF_HOUR` (default `7`) in `MORNING_BRIEF_TIMEZONE` (default `Europe/Paris`). `CALENDAR_MIN_BUFFER_MINUTES` defaults to `30`, and `MORNING_BRIEF_LANGUAGE` accepts `fr` (default) or `en`. Use **Send Brief Now** or text `agenda` or `brief` from the owner number for an immediate copy. During a draft edit, unquoted owner text is treated as replacement text. The worker reserves a daily date before sending to prevent duplicates after restarts. If WhatsApp fails after reservation, use **Send Brief Now** to resend manually.
 
+## Operations alerts
+
+Apply the [operations alert migration](supabase/migrations/202611230001_operations_alerts.sql). The **Alert preferences** controls on the WhatsApp card cover appointment reminders, pending approvals, the end-of-day recap, and urgent SMS. Reminders default to 45 minutes before a timed appointment, approval reminders are eligible after two hours, and the recap defaults to 19:00 in `MORNING_BRIEF_TIMEZONE`. Owner-facing messages use `MORNING_BRIEF_LANGUAGE`. Text `help`, `aide`, or `?` for shortcuts outside a draft edit. For a Gmail edit, paste the replacement or begin an instruction with `Edit:` when Gemini is configured.
+
+LinkedIn expiry and Google credential failures alert once per affected connection. A definite WhatsApp rejection can fall back to SMS if enabled. The worker reserves each proactive notification in Supabase before sending. This prevents duplicate sends after restarts and means an uncertain delivery is not retried automatically.
+
 Apply [the Gmail connection migration](supabase/migrations/202611210001_gmail_connection.sql) before enabling Gmail. Enable the Gmail API for a Google OAuth web application, register the exact HTTPS `GOOGLE_REDIRECT_URI` ending in `/oauth/google/callback`, and add the test mailbox to the consent screen's test users if the app is in Testing.
 
 Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `GMAIL_ACCOUNT_EMAIL`, and a strong `GMAIL_OWNER_PASSWORD`. Open `/oauth/google/start` and sign in with username `greenline` and that password, then grant the requested Gmail permissions using the configured test mailbox. The same credentials protect `/oauth/google/status`. OAuth tokens are encrypted in Supabase using a key derived from the Google client secret. Reconnect after changing that secret.

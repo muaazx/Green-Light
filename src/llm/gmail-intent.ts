@@ -12,6 +12,32 @@ export type GmailIntent = {
   draft_reply: string;
 };
 export type GmailClassifier = (input: { subject: string; body: string; replyLanguage: DraftLanguage }) => Promise<GmailIntent>;
+export type GmailReviser = (input: { subject: string; body: string; instruction: string }) => Promise<string>;
+
+export function createGmailReviser(config: NonNullable<ReturnType<typeof loadGeminiConfig>>, transport = fetch): GmailReviser {
+  return async input => {
+    const response = await transport(`https://generativelanguage.googleapis.com/v1beta/models/${config.model}:generateContent`, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': config.apiKey },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: 'Revise the owner’s draft email according to their instruction. Keep the original email language and any approved facts. Do not invent prices or availability. Use natural plain text and paragraph spacing, no Markdown, 400 characters max. The result will be reviewed by the owner before sending. Return JSON with a single body string.' }] },
+        contents: [{ parts: [{ text: JSON.stringify(input) }] }],
+        generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 800,
+          responseJsonSchema: { type: 'object', required: ['body'], properties: { body: { type: 'string' } } } },
+      }),
+    });
+    if (!response.ok) throw new Error('Gmail revision request failed');
+    const candidate = (await response.json()).candidates?.[0];
+    if (candidate?.finishReason !== 'STOP' || !Array.isArray(candidate.content?.parts)) throw new Error('Incomplete Gmail revision');
+    const text = candidate.content.parts.filter((part: { thought?: boolean; text?: string }) =>
+      !part.thought && typeof part.text === 'string').map((part: { text: string }) => part.text).join('');
+    const { body } = JSON.parse(text);
+    if (typeof body !== 'string' || !body.trim() || body.trim().length > 400 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(body)) {
+      throw new Error('Invalid Gmail revision');
+    }
+    return body;
+  };
+}
 
 export function parseGmailIntent(text: string): GmailIntent {
   const result = JSON.parse(text) as Partial<GmailIntent> | null;
@@ -38,7 +64,7 @@ export function createGmailClassifier(config: NonNullable<ReturnType<typeof load
     'Reject automated notices, verification codes, receipts, password resets, newsletters, unsolicited sales pitches, spam and unrelated mail. A human-written sales pitch is still marketing. Marketing language about urgency does not indicate an emergency.',
     'Confidence is how certain you are of the classification, on a scale from 0 to 1.',
     `Write a one-line summary (max 160 characters) in ${ownerLanguage === 'fr' ? 'French' : 'English'} explaining the reason.`,
-    'Only draft when actionable with confidence at least 0.75. Otherwise return an empty draft_reply. A draft must be tailored, plain text, at most 400 characters, and match the sender’s language, French or English.',
+    'Only draft when actionable with confidence at least 0.75. Otherwise return an empty draft_reply. A draft must be tailored, plain text, at most 400 characters, and match the sender’s language, French or English. Use natural paragraphs and a brief sign-off without inventing a sender name.',
     'Never invent prices, dates, availability, work performed or diagnoses. Never give emergency repair instructions. Do not write a generic acknowledgment.',
   ].join(' ');
   const properties = {

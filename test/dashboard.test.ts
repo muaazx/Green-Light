@@ -52,6 +52,7 @@ test('dashboard Gmail and Calendar controls and signed agenda commands work behi
   let editing = false;
   let editedMessage: string | undefined;
   let grantCalendar = false;
+  let alertSettings: Record<string, boolean> = {};
   const transport: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
     switch (url.hostname) {
@@ -72,6 +73,17 @@ test('dashboard Gmail and Calendar controls and signed agenda commands work behi
       case 'gmail.googleapis.com':
         return Response.json({ emailAddress: 'owner@example.test', messages: [] });
       case 'greenlinetest.supabase.co':
+        if (url.pathname.endsWith('/alert_preferences')) {
+          if (init?.method === 'POST') {
+            alertSettings = { ...alertSettings, ...JSON.parse(String(init.body)) };
+            return new Response(null, { status: 204 });
+          }
+          return Response.json([alertSettings]);
+        }
+        if (url.pathname.endsWith('/greenline_alert_snapshot')) return Response.json({
+          pendingEmail: 0, pendingLinkedin: 0, answered: 0, published: 0, nudges: [],
+        });
+        if (url.pathname.endsWith('/alert_notifications_log')) return Response.json([]);
         if (url.pathname.endsWith('/owner_recipients')) return Response.json([]);
         if (init?.method === 'HEAD') return new Response(null, { status: 200 });
         if (url.pathname.endsWith('/greenline_claim_delivery')) return Response.json(null);
@@ -161,6 +173,14 @@ test('dashboard Gmail and Calendar controls and signed agenda commands work behi
   assert.match(disconnected, />Connect Calendar</);
   assert.equal((await get('/oauth/google/calendar/start')).headers.get('location'), '/login');
   const csrf = /name="csrf" value="([^"]+)"/.exec(disconnected)![1];
+  assert.match(disconnected, /Pre-Job Reminders \(45 min before\)/);
+  assert.equal((await post('/dashboard/alerts/preferences', {}, session)).status, 403);
+  const saved = await post('/dashboard/alerts/preferences', { csrf, pending_draft_nudges_enabled: 'on' }, session);
+  assert.equal(saved.headers.get('location'), '/dashboard?connected=alerts');
+  assert.equal(alertSettings.pre_job_alerts_enabled, false);
+  assert.equal(alertSettings.eod_recap_enabled, false);
+  assert.equal(alertSettings.urgent_sms_alerts_enabled, false);
+  assert.equal(alertSettings.pending_draft_nudges_enabled, true);
   const start = await post('/dashboard/integrations/google/connect', { csrf }, session);
   const consent = new URL(start.headers.get('location')!);
   assert.equal(consent.hostname, 'accounts.google.com');

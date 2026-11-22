@@ -4,6 +4,7 @@ export interface IncomingEmail {
   internetMessageId?: string;
   receivedAt: string;
   sender: string;
+  senderLabel?: string;
   subject: string;
   body: string;
   triageSummary?: string;
@@ -17,10 +18,12 @@ export type OwnerEvent = { messageId: string } & (
 );
 export type OwnerEventResult = 'recorded' | 'ignored' | 'defer' | 'already_approved' | 'already_rejected';
 export type DraftContent = { subject: string; body: string };
-export type Draft = DraftContent & { id: string; version: number; recipient: string; summary?: string | null };
+export type Draft = DraftContent & { id: string; version: number; recipient: string; summary?: string | null;
+  senderLabel?: string | null; category?: Category | null };
 export type DeliveryKind = 'draft_review' | 'email_reply' | 'urgent_sms' | 'edit_prompt' | 'owner_receipt';
 export type DeliveryJob = { id: string; startedAt: string; threadId: string; internetMessageId: string | null } & (
-  | { kind: 'urgent_sms'; draft: null; inquiry?: { sender: string; subject: string; body: string } }
+  | { kind: 'urgent_sms'; draft: null; inquiry?: { sender: string; subject: string; body: string;
+    senderLabel?: string | null; summary?: string | null; hasReview?: boolean } }
   | { kind: 'draft_review' | 'email_reply' | 'edit_prompt'; draft: Draft }
   | { kind: 'owner_receipt'; draft: Draft; receiptText: string }
 );
@@ -39,6 +42,7 @@ interface WorkflowProcedures {
     result: boolean;
   };
   greenline_expire_deliveries: { args: Record<string, never>; result: ExpiredDelivery[] };
+  greenline_email_edit_context: { args: { p_context: string | null }; result: { subject: string; body: string; context: string } | null };
 }
 
 export type WorkflowRpc = <Name extends keyof WorkflowProcedures>(
@@ -61,6 +65,7 @@ export function workflowStore(rpc: WorkflowRpc) {
       p_id: id, p_status: result.status, p_provider_id: result.status === 'sent' ? result.providerId : null,
     }),
     expireDeliveries: () => rpc('greenline_expire_deliveries', {}),
+    emailEditContext: (context: string | null) => rpc('greenline_email_edit_context', { p_context: context }),
   };
 }
 

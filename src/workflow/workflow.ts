@@ -2,7 +2,8 @@ import { gmailRawMessage } from '../email/gmail-message.ts';
 import type { SmsDiagnostics } from '../sms/twilio.ts';
 import { DraftProviderError, stubDrafter, type DraftDiagnostic, type DraftingProvider } from '../llm/provider.ts';
 import { deterministicDraftBody, prepareEmail } from './triage.ts';
-import { isActionable, minimumConfidence, type GmailClassifier } from '../llm/gmail-intent.ts';
+import { isActionable, minimumConfidence, type GmailClassifier, type GmailReviser } from '../llm/gmail-intent.ts';
+import { cleanEmailReply, displayName, messages, type MessageLanguage } from '../messages.ts';
 import type {
   Decision, DeliveryJob, DeliveryKind, DeliveryResult, Draft, IncomingEmail,
   OwnerEvent, OwnerEventResult, WorkflowStore,
@@ -35,24 +36,18 @@ export type WorkflowIssue =
 export class DeliveryRejected extends Error {}
 
 const actions: Decision[] = ['approve', 'edit', 'reject'];
-const urgentAlert = 'Urgent email may need immediate attention. Check the Greenline test inbox.';
-function formatUrgentAlert(inquiry: NonNullable<Extract<DeliveryJob, { kind: 'urgent_sms' }>['inquiry']>) {
+function urgentReason(inquiry: NonNullable<Extract<DeliveryJob, { kind: 'urgent_sms' }>['inquiry']>, french: boolean) {
   const content = inquiry.subject + ' ' + inquiry.body;
-  const reason = /gas leak|gas smell|fuite de gaz/i.test(content) ? 'Possible gas leak'
-    : /leak|fuite|flood|inondation/i.test(content) ? 'Possible leak or flooding'
-    : /breakdown|panne|broken|stopped working/i.test(content) ? 'Possible equipment breakdown'
-    : 'Inquiry flagged for immediate attention';
-  const concise = (value: string, max: number) => value.replace(/[\s\p{Cc}]+/gu, ' ').trim().slice(0, max);
-  return `Urgent inquiry. Customer: ${concise(inquiry.sender, 125)}. Reason: ${reason}. Subject: ${concise(inquiry.subject, 110) || '(no subject)'}.`;
+  return inquiry.summary || (/gas leak|gas smell|fuite de gaz/i.test(content) ? (french ? 'Fuite de gaz possible' : 'Possible gas leak')
+    : /leak|fuite|flood|inondation/i.test(content) ? (french ? 'Fuite ou inondation possible' : 'Possible leak or flooding')
+    : /breakdown|panne|broken|stopped working/i.test(content) ? (french ? 'Panne possible' : 'Possible equipment breakdown')
+    : inquiry.subject || (french ? 'Demande urgente' : 'Urgent customer inquiry')).replace(/[.!?]+$/, '');
 }
 export const testReviewThreadPrefix = 'greenline-review-test-';
 
-function reviewCard(draft: Draft): ReviewCard {
-  const summary = draft.summary ? `\nWhy flagged: ${draft.summary}` : '';
-  const subject = Array.from(draft.subject);
-  const shownSubject = subject.length > 90 ? subject.slice(0, 89).join('') + '…' : draft.subject;
+function reviewCard(draft: Draft, copy: ReturnType<typeof messages>): ReviewCard {
   return {
-    text: `Draft v${draft.version}\nTo: ${draft.recipient}\nSubject: ${shownSubject}${summary}\n\n${draft.body}`,
+    text: copy.email(draft),
     buttons: actions.map(action => ({
       id: `greenline-draft:${draft.id}:${action}`,
       title: action[0].toUpperCase() + action.slice(1),
@@ -67,9 +62,12 @@ export function createWorkflow(
   drafter: DraftingProvider = stubDrafter,
   gmailTriage?: {
     classify?: GmailClassifier;
+    revise?: GmailReviser;
     recordSkip(id: string, reason: 'skipped_non_client' | 'skipped_classifier'): Promise<void>;
   },
+  ownerLanguage: MessageLanguage = 'en',
 ) {
+  const copy = messages(ownerLanguage);
   async function ingest(input: IncomingEmail) {
     const prepared = prepareEmail(input);
     const { email, language } = prepared;
@@ -92,13 +90,25 @@ export function createWorkflow(
         reportIssue({ step: 'drafting', provider: drafter.name, ...diagnostic });
       }
     }
-    return store.ingest(email, category, draft);
+    return store.ingest(email, category, draft ? { ...draft, body: cleanEmailReply(draft.body) } : null);
   }
 
   async function handleOwnerEvent(event: OwnerEvent): Promise<OwnerEventResult> {
     if (event.action !== 'revision') return store.ownerEvent(event);
-    const body = event.body.trim();
+    let body = cleanEmailReply(event.body);
     if (!body || body.length > 400 || /\u0000/u.test(body)) return 'ignored';
+    if (gmailTriage?.revise && /^(?:(?:edit|modifier)\s*:|make (?:it|this)|shorten\b|mention\b|add\b|remove\b|rewrite\b|fais(?:es|tes)? (?:plus|moins)|raccourci|mentionne|ajoute|supprime|réécri)/iu.test(body)) {
+      const target = await store.emailEditContext(event.context);
+      if (!target) return 'ignored';
+      try {
+        body = cleanEmailReply(await gmailTriage.revise({ subject: target.subject, body: target.body, instruction: body }));
+      } catch {
+        // Let Meta retry an unrecorded revision instead of treating instructions as the email body.
+        return 'defer';
+      }
+      if (!body || body.length > 400) return 'defer';
+      return store.ownerEvent({ ...event, context: target.context, body });
+    }
     return store.ownerEvent({ ...event, body });
   }
 
@@ -118,8 +128,9 @@ export function createWorkflow(
     }
     if (!isActionable(intent)) return skip('skipped_non_client');
     const urgent = intent.category === 'urgent_emergency';
-    const draft = prepared.draft && intent.is_client_or_actionable && intent.confidence >= minimumConfidence && intent.draft_reply
-      ? { ...prepared.draft, body: intent.draft_reply } : null;
+    const body = cleanEmailReply(intent.draft_reply);
+    const draft = prepared.draft && intent.is_client_or_actionable && intent.confidence >= minimumConfidence && body
+      ? { ...prepared.draft, body } : null;
     if (!draft && !urgent) return skip('skipped_classifier');
     const category = urgent ? 'urgent' : prepared.category === 'quote' ? 'quote' : 'other';
     await store.ingest({ ...prepared.email, triageSummary: intent.summary }, category, draft);
@@ -129,22 +140,25 @@ export function createWorkflow(
   async function deliver(job: DeliveryJob, reportSms: (details: SmsDiagnostics) => void): Promise<string> {
     if (job.kind === 'owner_receipt') {
       if (!providers.sendReceipt) throw new DeliveryRejected('WhatsApp receipt provider is disabled');
-      return providers.sendReceipt(job.receiptText, job.id);
+      return providers.sendReceipt(copy.emailReceipt(job.receiptText, job.draft), job.id);
     }
     if (job.kind === 'edit_prompt') {
       if (!providers.sendEditPrompt) throw new DeliveryRejected('WhatsApp edit prompt provider is disabled');
       return providers.sendEditPrompt(
-        'Reply with your replacement draft text (max 400 characters). You can quote this prompt or the original draft card.',
+        gmailTriage?.revise ? copy.edit : copy.editExact,
         job.id,
       );
     }
     if (job.kind === 'urgent_sms') {
       if (!providers.sendUrgentSms) throw new DeliveryRejected('Urgent SMS provider is disabled');
-      return providers.sendUrgentSms(job.inquiry ? formatUrgentAlert(job.inquiry) : urgentAlert, job.id, reportSms);
+      const inquiry = job.inquiry;
+      return providers.sendUrgentSms(copy.urgentSms(inquiry ? displayName(inquiry.sender, inquiry.senderLabel) : 'Gmail',
+        inquiry ? urgentReason(inquiry, ownerLanguage === 'fr') : ownerLanguage === 'fr' ? 'Un email urgent attend votre attention' : 'An urgent email needs your attention',
+        inquiry?.hasReview === true), job.id, reportSms);
     }
     if (job.kind === 'draft_review') {
       if (!providers.sendReview) throw new DeliveryRejected('WhatsApp review provider is disabled');
-      return providers.sendReview(reviewCard(job.draft), job.id);
+      return providers.sendReview(reviewCard(job.draft, copy), job.id);
     }
     if (job.threadId.startsWith(testReviewThreadPrefix) || !providers.sendReply || !providers.mailboxAddress) {
       throw new DeliveryRejected('Client email delivery is disabled for this job');
@@ -155,7 +169,7 @@ export function createWorkflow(
       raw = gmailRawMessage(providers.mailboxAddress, {
         to: job.draft.recipient,
         subject: job.draft.subject,
-        text: job.draft.body,
+        text: cleanEmailReply(job.draft.body),
         headers: job.internetMessageId ? { 'In-Reply-To': job.internetMessageId, References: job.internetMessageId } : undefined,
       }, job.id, new Date(job.startedAt));
     } catch {

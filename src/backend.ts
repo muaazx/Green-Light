@@ -1,20 +1,22 @@
 import { createApp } from './app.ts';
 import type { loadConfig } from './config.ts';
 import { createGmailProvider, createGoogleConnectionReader, gmailDatabase } from './email/gmail.ts';
-import { createCalendarBrief } from './calendar.ts';
-import { createGoogleOAuth } from './email/google-oauth.ts';
+import { createCalendarBrief, createCalendarReader } from './calendar.ts';
+import { createGoogleOAuth, GoogleTokenError } from './email/google-oauth.ts';
 import { createTwilioSender } from './sms/twilio.ts';
 import { createDraftingProvider } from './llm/provider.ts';
-import { createGmailClassifier } from './llm/gmail-intent.ts';
+import { createGmailClassifier, createGmailReviser } from './llm/gmail-intent.ts';
 import { supabaseWorkflowRpc } from './supabase.ts';
 import { createWhatsAppSender } from './whatsapp/cloud.ts';
 import { recipientStore } from './recipients.ts';
 import { workflowStore } from './workflow/store.ts';
-import { createWorkflow, type WorkflowIssue, type WorkflowProviders } from './workflow/workflow.ts';
+import { createWorkflow, DeliveryRejected, type WorkflowIssue, type WorkflowProviders } from './workflow/workflow.ts';
 import { linkedinStorage } from './linkedin/storage.ts';
 import { linkedinOAuth } from './linkedin/oauth.ts';
 import { linkedinWorkflow } from './linkedin/workflow.ts';
 import { pendingMediaStore } from './linkedin/media.ts';
+import { alertStorage, createOperationsAlerts } from './alerts.ts';
+import { messageLanguage, messages } from './messages.ts';
 
 interface BackendOptions {
   providers?: WorkflowProviders;
@@ -40,13 +42,40 @@ export function createBackend(
   const whatsapp = config.whatsappSend && createWhatsAppSender(config.whatsappSend, transport, recipients.resolve);
   const gmailDb = config.gmail && gmailDatabase(config.supabase, config.gmail.clientSecret, transport);
   const googleOAuth = config.gmail && gmailDb && createGoogleOAuth(config.gmail, gmailDb.connections, transport);
-  const readGoogle = config.gmail && gmailDb && createGoogleConnectionReader(config.gmail, gmailDb.connections, transport);
+  const googleReader = config.gmail && gmailDb && createGoogleConnectionReader(config.gmail, gmailDb.connections, transport);
+  const ownerLanguage = messageLanguage(config.calendar.language);
+  const copy = messages(ownerLanguage);
+  const prefs = alertStorage(config.supabase, transport);
+  const linkedDb = config.linkedin && linkedinStorage(config.supabase, config.linkedin.clientSecret, transport);
+  const sms = config.twilio && createTwilioSender(config.twilio, transport, recipients.resolve);
+  const dashboard = new URL('/dashboard', config.appBaseUrl || config.gmail?.redirectUri || config.linkedin?.redirectUri ||
+    'https://greenlight-agent.onrender.com').href;
+  const alerts = createOperationsAlerts({ timezone: config.calendar.timezone, language: ownerLanguage, dashboard }, {
+    store: prefs, owner: async () => (await recipients.resolve()).whatsapp?.slice(1),
+    calendar: (start, end) => calendarReader?.(start, end) ?? Promise.resolve(null),
+    whatsapp: whatsapp && whatsapp.sendReceipt, sms: sms && (text => sms(text, 'operations-alert')),
+    linkedin: linkedDb && linkedDb.profile,
+  });
+  const readGoogle = googleReader && gmailDb && (async (...args: Parameters<typeof googleReader>) => {
+    try { return await googleReader(...args); }
+    catch (error) {
+      const saved = await gmailDb.connections.read().catch(() => null);
+      const rejected = error instanceof GoogleTokenError && [400, 401, 403].includes(error.status);
+      if (saved && (rejected || Date.parse(saved.expiresAt) <= Date.now())) {
+        const key = saved.connectedAt + ':' + saved.expiresAt;
+        await Promise.allSettled([
+          saved.gmailEnabled !== false && alerts.health('Gmail', key),
+          saved.calendarConnected && alerts.health('Google Calendar', key),
+        ]);
+      }
+      throw error;
+    }
+  });
+  const calendarReader = readGoogle && createCalendarReader(config.calendar.timezone, readGoogle, transport);
   const gmail = whatsapp && config.gmail && gmailDb && createGmailProvider(config.gmail, gmailDb, transport, readGoogle);
   const calendar = whatsapp && gmailDb && readGoogle &&
     createCalendarBrief(config.calendar, readGoogle, gmailDb.claimBrief, whatsapp.sendReceipt, transport,
-      async () => !!(await recipients.resolve()).whatsapp);
-  const sms = config.twilio && createTwilioSender(config.twilio, transport, recipients.resolve);
-  const linkedDb = config.linkedin && linkedinStorage(config.supabase, config.linkedin.clientSecret, transport);
+      async () => !!(await recipients.resolve()).whatsapp, alerts.pending);
   const linkedOAuth = config.linkedin && linkedDb && linkedinOAuth(config.linkedin, linkedDb, transport);
   const social = linkedDb && config.linkedin && config.linkedinGemini && config.whatsappSend && whatsapp &&
     linkedinWorkflow(linkedDb, config.linkedinGemini, config.whatsappSend, whatsapp, recipients.resolve, {
@@ -54,13 +83,19 @@ export function createBackend(
       dashboard: new URL('/dashboard', config.appBaseUrl || config.linkedin.redirectUri).href,
       apiVersion: config.linkedin.apiVersion,
       ffmpeg: config.linkedin.ffmpeg,
+      ownerLanguage,
     }, transport);
   const gmailTriage = config.gmail && gmailDb ? {
     classify: config.gmailGemini && createGmailClassifier(config.gmailGemini, config.calendar.language === 'en' ? 'en' : 'fr', transport),
+    revise: config.gmailGemini && createGmailReviser(config.gmailGemini, transport),
     recordSkip: (id: string, reason: 'skipped_non_client' | 'skipped_classifier') => gmailDb.recordSkip(config.gmail!.email, id, reason),
   } : undefined;
-  const workflow = createWorkflow(store, { ...whatsapp, ...gmail, sendUrgentSms: sms, ...providers }, reportIssue,
-    createDraftingProvider(config.llm, transport), gmailTriage);
+  const sendUrgentSms: WorkflowProviders['sendUrgentSms'] = sms && (async (...args) => {
+    if (!(await prefs.preferences()).urgent_sms_alerts_enabled) throw new DeliveryRejected('Urgent SMS disabled by the owner');
+    return sms(...args);
+  });
+  const workflow = createWorkflow(store, { ...whatsapp, ...gmail, sendUrgentSms, ...providers }, reportIssue,
+    createDraftingProvider(config.llm, transport), gmailTriage, ownerLanguage);
   let timer: NodeJS.Timeout | undefined;
   let running = false;
   let polling = false;
@@ -83,6 +118,13 @@ export function createBackend(
     }),
     async handleOwnerEvent(event) {
       const result = await workflow.handleOwnerEvent(event);
+      if (result === 'ignored' && whatsapp && event.action === 'revision' && !event.context &&
+          /^(?:help|aide|\?)$/i.test(event.body.trim())) {
+        if (!await gmailDb?.revisionSeen(event.messageId)) {
+          await alerts.sendOnce('command:help:' + event.messageId, copy.help);
+          return 'help_sent';
+        }
+      }
       if (result === 'ignored' && calendar && gmailDb && event.action === 'revision' && !event.context &&
           /^(?:agenda|brief)$/i.test(event.body.trim())) {
         try {
@@ -99,7 +141,7 @@ export function createBackend(
       }
       return result;
     },
-  }, googleOAuth, gmailDb?.connections, calendar && calendar.send, recipients, linkedOAuth);
+  }, googleOAuth, gmailDb?.connections, calendar && calendar.send, recipients, linkedOAuth, prefs);
   if (!whatsapp && !sms && !providers) return server;
   if (!Number.isFinite(pollIntervalMs) || pollIntervalMs < 1000) {
     throw new Error('Greenline polling interval must be at least one second');
@@ -111,6 +153,12 @@ export function createBackend(
         workflow.runCycle().catch(() => console.error('Greenline worker cycle failed')),
         calendar?.daily().catch(() => console.error('Greenline could not send the daily Calendar brief')),
         social?.run().catch(() => console.error('Greenline LinkedIn worker cycle failed')),
+        alerts.run().catch(() => console.error('Greenline operations alert cycle failed')),
+        readGoogle && gmailDb ? gmailDb.connections.read().then(async saved => {
+          if (!saved || Date.parse(saved.expiresAt) > Date.now() + 60000) return;
+          if (saved.gmailEnabled !== false) await readGoogle('gmail');
+          else if (saved.calendarConnected) await readGoogle('calendar');
+        }).catch(() => {}) : undefined,
       ]);
     } finally {
       polling = false;

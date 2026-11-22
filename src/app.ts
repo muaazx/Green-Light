@@ -3,6 +3,7 @@ import type { loadConfig } from './config.ts';
 import { supabaseReady } from './supabase.ts';
 import { handleWhatsAppWebhook, type WhatsAppOwnerHandler, type WhatsAppSocialHandler } from './whatsapp/webhook.ts';
 import type { linkedinOAuth } from './linkedin/oauth.ts';
+import type { alertStorage } from './alerts.ts';
 import type { createGoogleOAuth } from './email/google-oauth.ts';
 import { createDashboard, type DashboardConnections } from './dashboard/dashboard.ts';
 import type { recipientStore } from './recipients.ts';
@@ -17,15 +18,16 @@ export function createApp(
   sendBrief?: () => Promise<boolean>,
   recipients?: ReturnType<typeof recipientStore>,
   linkedin?: ReturnType<typeof linkedinOAuth>,
+  alerts?: ReturnType<typeof alertStorage>,
 ) {
-  const dashboard = createDashboard(config, transport, connections, googleOAuth, sendBrief, recipients, linkedin);
+  const dashboard = createDashboard(config, transport, connections, googleOAuth, sendBrief, recipients, linkedin, alerts);
   return createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', 'http://localhost');
       if (['/privacy', '/terms', '/login', '/logout', '/dashboard', '/connect', '/dashboard/integrations/google/connect', '/dashboard/integrations/google/disconnect',
         '/oauth/google/calendar/start', '/dashboard/integrations/calendar/disconnect', '/dashboard/integrations/calendar/send-brief',
         '/oauth/linkedin/start', '/oauth/linkedin/callback', '/dashboard/integrations/linkedin/disconnect',
-        '/dashboard/integrations/whatsapp/connect', '/dashboard/integrations/whatsapp/disconnect'].includes(url.pathname)) {
+        '/dashboard/integrations/whatsapp/connect', '/dashboard/integrations/whatsapp/disconnect', '/dashboard/alerts/preferences'].includes(url.pathname)) {
         dashboard(req, res);
         return;
       }

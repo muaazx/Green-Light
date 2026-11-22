@@ -2,6 +2,7 @@ import { loadConfig, loadWhatsAppSendConfig } from '../config.ts';
 import { recipientStore } from '../recipients.ts';
 import { createWhatsAppSender } from './cloud.ts';
 import { probeButtons } from './webhook.ts';
+import { messageLanguage, messages } from '../messages.ts';
 
 async function sendProbe() {
   const config = loadConfig();
@@ -11,7 +12,7 @@ async function sendProbe() {
   }).resolve;
   const { sendReview } = createWhatsAppSender(sender, fetch, resolve);
   await sendReview({
-    text: 'Greenline sandbox test. Tap a button to verify the connection.',
+    text: messages(messageLanguage(config.calendar.language)).sandboxProbe,
     buttons: probeButtons,
   });
   console.log('Meta accepted the probe. Tap a button and check the Greenline server log.');

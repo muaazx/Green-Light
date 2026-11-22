@@ -38,6 +38,7 @@ export function calendarDay(now: Date, timezone: string) {
 }
 
 export type GoogleCalendarEvent = {
+  id?: string;
   start?: { date?: string; dateTime?: string }; end?: { date?: string; dateTime?: string };
   status?: string; summary?: string; location?: string;
 };
@@ -55,7 +56,7 @@ export function analyzeSchedule(events: GoogleCalendarEvent[], minimumBuffer: nu
     }
     const start = Date.parse(event.start?.dateTime ?? '');
     const end = Date.parse(event.end?.dateTime ?? '');
-    if (Number.isFinite(start) && Number.isFinite(end) && start <= end) timed.push({ ...details, start, end });
+    if (Number.isFinite(start) && Number.isFinite(end) && start <= end) timed.push({ ...details, id: event.id, start, end });
   }
   allDay.sort((a, b) => a.start.localeCompare(b.start));
   timed.sort((a, b) => a.start - b.start || b.end - a.end);
@@ -94,25 +95,14 @@ export function formatBrief(events: GoogleCalendarEvent[], day: string, config: 
   return brief.length <= 4000 ? brief : brief.slice(0, 3990).replace(/[\uD800-\uDBFF]$/, '') + '\n…';
 }
 
-export function createCalendarBrief(
-  config: ReturnType<typeof loadCalendarConfig>,
-  readConnection: ReturnType<typeof createGoogleConnectionReader>,
-  claim: (key: string) => Promise<boolean>,
-  sendText: (text: string) => Promise<unknown>,
-  transport = fetch,
-  canSend?: () => Promise<boolean>,
-) {
-  let completedDay: string | undefined;
-  async function send(now = new Date(), trigger?: string) {
-    const day = calendarDay(now, config.timezone);
-    const daily = trigger === 'daily';
-    if (daily && (day.hour < config.hour || completedDay === day.date)) return false;
+export function createCalendarReader(timezone: string, readConnection: ReturnType<typeof createGoogleConnectionReader>, transport = fetch) {
+  return async function eventsBetween(timeMin: string, timeMax: string): Promise<GoogleCalendarEvent[] | null> {
     let connection = await readConnection('calendar');
-    if (!connection) return false;
+    if (!connection) return null;
     const events: GoogleCalendarEvent[] = [];
     const url = new URL('https://www.googleapis.com/calendar/v3/calendars/primary/events');
     url.search = new URLSearchParams({
-      singleEvents: 'true', orderBy: 'startTime', timeZone: config.timezone, timeMin: day.timeMin, timeMax: day.timeMax,
+      singleEvents: 'true', orderBy: 'startTime', timeZone: timezone, timeMin, timeMax,
     }).toString();
     const request = (token: string) => transport(url, {
       headers: { Authorization: 'Bearer ' + token }, redirect: 'error', signal: AbortSignal.timeout(10000),
@@ -123,7 +113,7 @@ export function createCalendarBrief(
       if (response.status === 401) {
         await response.body?.cancel();
         connection = await readConnection('calendar', connection.accessToken);
-        if (!connection) return false;
+        if (!connection) return null;
         response = await request(connection.accessToken);
       }
       if (!response.ok) throw new Error('Google Calendar API request failed');
@@ -134,13 +124,35 @@ export function createCalendarBrief(
       pages.add(page.nextPageToken);
       url.searchParams.set('pageToken', page.nextPageToken);
     }
+    return events;
+  };
+}
+
+export function createCalendarBrief(
+  config: ReturnType<typeof loadCalendarConfig>,
+  readConnection: ReturnType<typeof createGoogleConnectionReader>,
+  claim: (key: string) => Promise<boolean>,
+  sendText: (text: string) => Promise<unknown>,
+  transport = fetch,
+  canSend?: () => Promise<boolean>,
+  pending?: () => Promise<string>,
+) {
+  let completedDay: string | undefined;
+  const eventsBetween = createCalendarReader(config.timezone, readConnection, transport);
+  async function send(now = new Date(), trigger?: string) {
+    const day = calendarDay(now, config.timezone);
+    const daily = trigger === 'daily';
+    if (daily && (day.hour < config.hour || completedDay === day.date)) return false;
+    const events = await eventsBetween(day.timeMin, day.timeMax);
+    if (!events) return false;
+    const counts = await pending?.().catch(() => undefined);
     // Reserve before sending so an ambiguous WhatsApp response cannot cause duplicate delivery.
     if (canSend && !await canSend()) return false;
     const accepted = !trigger || await claim(daily ? day.date : trigger);
     if (daily) completedDay = day.date;
     if (!accepted) return false;
-    await sendText(formatBrief(events, day.date, config));
+    await sendText([formatBrief(events, day.date, config), counts].filter(Boolean).join('\n\n'));
     return true;
   }
-  return { send, daily: (now?: Date) => send(now, 'daily') };
+  return { send, daily: (now?: Date) => send(now, 'daily'), eventsBetween };
 }

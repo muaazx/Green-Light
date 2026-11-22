@@ -152,6 +152,7 @@ test('LinkedIn OAuth and signed WhatsApp drafts, photo uploads, revisions, and p
     GMAIL_OWNER_PASSWORD: 'test-owner', GEMINI_API_KEY: 'fictional-gemini', LLM_PROVIDER: 'stub',
     META_APP_SECRET: 'test-meta', WHATSAPP_VERIFY_TOKEN: 'test-verify', WHATSAPP_PHONE_NUMBER_ID: '12345',
     WHATSAPP_OWNER_ID: '15550100001', WHATSAPP_ACCESS_TOKEN: 'test-whatsapp',
+    MORNING_BRIEF_LANGUAGE: 'en',
   });
   const cards: { body: { text: string }; action: { buttons: { reply: { id: string; title: string } }[] } }[] = [];
   const receipts: string[] = [];
@@ -239,7 +240,8 @@ test('LinkedIn OAuth and signed WhatsApp drafts, photo uploads, revisions, and p
     }
     if (method === 'HEAD') return new Response(null, { status: 200 });
     const table = url.pathname.split('/').at(-1);
-    if (table === 'owner_recipients' || table === 'greenline_expire_deliveries') return Response.json([]);
+    if (table === 'owner_recipients' || table === 'alert_preferences' || table === 'greenline_expire_deliveries') return Response.json([]);
+    if (table === 'greenline_alert_snapshot') return Response.json({ pendingEmail: 0, pendingLinkedin: 0, answered: 0, published: 0, nudges: [] });
     if (table === 'greenline_claim_delivery') return Response.json(null);
     if (table === 'greenline_owner_event') return Response.json('ignored');
     if (table === 'greenline_reserve_linkedin_post') return Response.json('reserved');
@@ -393,7 +395,7 @@ test('LinkedIn OAuth and signed WhatsApp drafts, photo uploads, revisions, and p
   await cardAndStored(2);
   await tap(0, 'Publish', 'stale-publish');
   await tap(1, 'Publish', 'publish-post');
-  await waitFor(() => receipts.includes('Published on LinkedIn.'));
+  await waitFor(() => receipts.includes('✅ *Published to LinkedIn!* Your post is now live.'));
   await tap(1, 'Publish', 'publish-post');
   assert.equal(posts.length, 1);
   assert.equal(posts[0].specificContent['com.linkedin.ugc.ShareContent'].shareCommentary.text, cleanLinkedInPost(fixtures[1]));
@@ -403,7 +405,7 @@ test('LinkedIn OAuth and signed WhatsApp drafts, photo uploads, revisions, and p
     await webhook({ id: 'photo-' + index, type: 'image', image: { id: '4321', caption: 'Installation terminée.' } });
     await cardAndStored(index + 1);
     await tap(index, 'Publish', 'publish-photo-' + index);
-    await waitFor(() => receipts.filter(value => value.startsWith('Published on LinkedIn')).length === index);
+    await waitFor(() => receipts.filter(value => value.startsWith('✅ *Published to LinkedIn')).length === index);
     assert.equal(posts[index - 1].specificContent['com.linkedin.ugc.ShareContent'].shareMediaCategory, index === 2 ? 'IMAGE' : 'NONE');
   }
   assert.equal(multimodal, 2);
@@ -412,7 +414,7 @@ test('LinkedIn OAuth and signed WhatsApp drafts, photo uploads, revisions, and p
   await text('reject-draft', 'linkedin this draft should be discarded');
   await cardAndStored(5);
   await tap(4, 'Reject', 'reject-post');
-  await waitFor(() => receipts.includes('LinkedIn draft discarded.'));
+  await waitFor(() => receipts.includes('🗑️ *Draft discarded.* Nothing was sent.'));
   assert.equal(posts.length, 3);
   await webhook({ id: 'voice-note', type: 'audio', audio: { id: '4322', voice: true } });
   await cardAndStored(6);

@@ -52,8 +52,8 @@ export function loadLlmConfig(env: NodeJS.ProcessEnv): LlmConfig {
     if (!geminiKey) throw new Error('GEMINI_API_KEY is required for LLM_PROVIDER=gemini');
     return {
       provider, apiKey: geminiKey,
-      model: modelId(env.GEMINI_MODEL, 'gemini-4-hydrogen', 'GEMINI_MODEL'),
-      fallbackModel: modelId(env.GEMINI_FALLBACK_MODEL, 'gemini-3.5-flash-lite', 'GEMINI_FALLBACK_MODEL'),
+      model: modelId(env.GEMINI_MODEL, 'gemini-3.5-flash-lite', 'GEMINI_MODEL'),
+      fallbackModel: modelId(env.GEMINI_FALLBACK_MODEL, 'gemini-4-hydrogen', 'GEMINI_FALLBACK_MODEL'),
     };
   }
   if (provider === 'anthropic') {

@@ -64,8 +64,8 @@ Greenline queues an owner-only WhatsApp receipt after Gmail confirms a reply, a 
 |---|---|
 | `LLM_PROVIDER` | Blank selects `gemini` with `GEMINI_API_KEY`, `anthropic` with only `ANTHROPIC_API_KEY`, or `stub` with neither. Set it explicitly to choose a provider. |
 | `GEMINI_API_KEY` | Required for Gemini. |
-| `GEMINI_MODEL` | `gemini-4-hydrogen` |
-| `GEMINI_FALLBACK_MODEL` | `gemini-3.5-flash-lite`. Attempted once after HTTP 429 or 5xx. |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` |
+| `GEMINI_FALLBACK_MODEL` | `gemini-4-hydrogen`. Attempted once after HTTP 429 or 5xx. |
 | `ANTHROPIC_API_KEY` | Required for Anthropic. |
 | `ANTHROPIC_MODEL` | `claude-sonnet-4-5` |
 

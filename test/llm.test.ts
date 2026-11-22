@@ -23,8 +23,18 @@ test('selects the configured provider and defaults to stub without keys', async 
   assert.throws(() => loadLlmConfig({ LLM_PROVIDER: 'gemini' }), /GEMINI_API_KEY/);
 });
 
+test('Gemini stops after a successful flash-lite request', async () => {
+  const urls: string[] = [];
+  const provider = createDraftingProvider(loadLlmConfig({ GEMINI_API_KEY: 'fictional-gemini-key' }), async url => {
+    urls.push(String(url));
+    return geminiResult(JSON.stringify(suggestion));
+  });
+  assert.deepEqual(await provider.draft(input), suggestion);
+  assert.deepEqual(urls, ['https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent']);
+});
+
 for (const status of [429, 503]) {
-  test(`Gemini uses hydrogen and makes one flash-lite fallback request on HTTP ${status}`, async () => {
+  test(`Gemini uses flash-lite and makes one hydrogen fallback request on HTTP ${status}`, async () => {
     const urls: string[] = [];
     const starts: number[] = [];
     const provider = createDraftingProvider(loadLlmConfig({ GEMINI_API_KEY: 'fictional-gemini-key' }), async (url, init) => {
@@ -44,8 +54,8 @@ for (const status of [429, 503]) {
     assert.deepEqual(await provider.draft(input), suggestion);
     assert.ok(starts[1] - starts[0] >= 1450);
     assert.deepEqual(urls, [
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent',
       'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent',
     ]);
   });
 }
@@ -104,6 +114,6 @@ test('intake uses the model draft while local urgency and French fallback surviv
   assert.equal(received[2][1], 'urgent');
   assert.match(received[2][2]?.body ?? '', /signalé ce problème/);
   assert.deepEqual(issues, [{
-    step: 'drafting', provider: 'gemini', model: 'gemini-4-hydrogen', httpStatus: 404, code: 'http_error',
+    step: 'drafting', provider: 'gemini', model: 'gemini-3.5-flash-lite', httpStatus: 404, code: 'http_error',
   }]);
 });

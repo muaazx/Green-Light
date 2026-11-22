@@ -55,7 +55,7 @@ export function createDashboard(
 
   app.use((_req, res, next) => {
     res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'same-origin', 'X-Content-Type-Options': 'nosniff' });
-    res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+    res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
     next();
   });
   const form = express.urlencoded({ extended: false, limit: '4kb' });
@@ -92,7 +92,7 @@ export function createDashboard(
       recipients?.resolve().catch(() => null),
     ]);
     const nonce = randomBytes(18).toString('base64');
-    res.set('Content-Security-Policy', `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; form-action 'self' https://accounts.google.com; frame-ancestors 'none'; base-uri 'none'`);
+    res.set('Content-Security-Policy', `default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'nonce-${nonce}'; form-action 'self' https://accounts.google.com; frame-ancestors 'none'; base-uri 'none'`);
     res.send(dashboardPage({
       config, systemReady, mailbox, nonce, csrf: res.locals.csrf, canConnect: !!googleOAuth, canSendBrief: !!sendBrief, query: req.query,
       phones, canManagePhones: !!recipients && phones !== null,

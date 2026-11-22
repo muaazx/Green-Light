@@ -146,7 +146,7 @@ test('dashboard phone changes control the signed webhook and WhatsApp and Twilio
   assert.deepEqual(sms, ['+923001234567']);
   assert.equal((await post(disconnect, {}, cookie)).status, 403);
   assert.equal((await post(disconnect, { csrf }, cookie)).headers.get('location'), '/dashboard?disconnected=whatsapp');
-  assert.match(await page(), />Connect Number</);
+  assert.match(await page(), />Connect WhatsApp</);
   await probe('33612345678');
   await probe(ownerNumber);
   assert.equal(logs.filter(log => log.includes('"action":"probe"')).length, 1);

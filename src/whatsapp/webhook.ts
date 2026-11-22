@@ -10,6 +10,7 @@ type ProbeAction = typeof probeActions[number];
 export type WhatsAppOwnerHandler = (event: OwnerEvent) => Promise<OwnerEventResult | 'brief_sent'>;
 const draftButton = /^greenline-draft:([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}):(approve|edit|reject)$/;
 const postButton = /^greenline-post:([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}):(publish|edit|reject)$/;
+const socialMedia = ['image', 'video', 'document', 'audio'];
 export type WhatsAppSocialHandler = (event: {
   messageId: string; owner: string; context: string | null; action: string;
   version?: string; text?: string; media?: string;
@@ -152,7 +153,7 @@ export async function handleWhatsAppWebhook(
       senderMatch,
       phoneMatch,
       eventType: button ? 'interactive.button_reply' : typeof text === 'string' ? 'text.body'
-        : message.type === 'image' ? 'image' : 'unsupported',
+        : typeof message.type === 'string' && socialMedia.includes(message.type) ? message.type : 'unsupported',
       buttonId: button && (action || draftButton.test(button) || postButton.test(button)) ? button : undefined,
       textLength: typeof text === 'string' ? text.length : undefined,
       quoted,
@@ -168,15 +169,15 @@ export async function handleWhatsAppWebhook(
     }
     if (onSocialEvent && ownerId && typeof message.id === 'string' && message.id && !seen.has(message.id)) {
       const match = button?.match(postButton);
-      const image = record(message.image);
-      const media = message.type === 'image' && typeof image.id === 'string' && /^\d{1,40}$/.test(image.id) ? image.id : undefined;
+      const attachment = typeof message.type === 'string' && socialMedia.includes(message.type) ? record(message[message.type]) : {};
+      const media = typeof attachment.id === 'string' && /^\d{1,40}$/.test(attachment.id) ? attachment.id : undefined;
       const context = typeof record(message.context).id === 'string' ? String(record(message.context).id) || null : null;
-      const socialAction = match && context ? match[2] : media ? 'image' : typeof text === 'string' ? 'text' : undefined;
+      const socialAction = match && context ? match[2] : media ? 'media' : typeof text === 'string' ? 'text' : undefined;
       if (socialAction) {
         try {
           const result = await onSocialEvent({
             messageId: message.id, owner: ownerId, context, action: socialAction, version: match?.[1],
-            text: typeof text === 'string' ? text : typeof image.caption === 'string' ? image.caption : undefined, media,
+            text: typeof text === 'string' ? text : typeof attachment.caption === 'string' ? attachment.caption : undefined, media,
           });
           if (result === 'defer') deferred = true;
           if (result !== 'ignored' || match || media) {

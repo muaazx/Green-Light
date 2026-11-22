@@ -14,6 +14,7 @@ import { createWorkflow, type WorkflowIssue, type WorkflowProviders } from './wo
 import { linkedinStorage } from './linkedin/storage.ts';
 import { linkedinOAuth } from './linkedin/oauth.ts';
 import { linkedinWorkflow } from './linkedin/workflow.ts';
+import { pendingMediaStore } from './linkedin/media.ts';
 
 interface BackendOptions {
   providers?: WorkflowProviders;
@@ -47,8 +48,13 @@ export function createBackend(
   const sms = config.twilio && createTwilioSender(config.twilio, transport, recipients.resolve);
   const linkedDb = config.linkedin && linkedinStorage(config.supabase, config.linkedin.clientSecret, transport);
   const linkedOAuth = config.linkedin && linkedDb && linkedinOAuth(config.linkedin, linkedDb, transport);
-  const social = linkedDb && config.linkedinGemini && config.whatsappSend && whatsapp &&
-    linkedinWorkflow(linkedDb, config.linkedinGemini, config.whatsappSend, whatsapp, recipients.resolve, transport);
+  const social = linkedDb && config.linkedin && config.linkedinGemini && config.whatsappSend && whatsapp &&
+    linkedinWorkflow(linkedDb, config.linkedinGemini, config.whatsappSend, whatsapp, recipients.resolve, {
+      media: pendingMediaStore(config.supabase, transport),
+      dashboard: new URL('/dashboard', config.appBaseUrl || config.linkedin.redirectUri).href,
+      apiVersion: config.linkedin.apiVersion,
+      ffmpeg: config.linkedin.ffmpeg,
+    }, transport);
   const gmailTriage = config.gmail && gmailDb ? {
     classify: config.gmailGemini && createGmailClassifier(config.gmailGemini, config.calendar.language === 'en' ? 'en' : 'fr', transport),
     recordSkip: (id: string, reason: 'skipped_non_client' | 'skipped_classifier') => gmailDb.recordSkip(config.gmail!.email, id, reason),

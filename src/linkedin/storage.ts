@@ -1,11 +1,15 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { SupabaseConfig } from '../supabase.ts';
+import type { MediaType } from './media.ts';
 
 export type Connection = { generation: string; linkedin_member_urn: string; linkedin_member_name: string; linkedin_expires_at: string };
 export type Draft = {
   id: string; generation: string; owner_phone: string; status: string; version: string;
   notes: string; media_id: string | null; post_text: string | null; revision_instruction: string | null;
   card_id: string | null; prompt_id: string | null; published_id: string | null; claimed_at: string | null;
+  media_type: MediaType; media_mime_type: string | null; media_filename: string | null;
+  media_size_bytes: number | null; media_storage_path: string | null; content_hash: string | null;
+  published_at: string | null; publish_reserved_at: string | null;
 };
 
 export function linkedinStorage(config: SupabaseConfig, secret: string, transport = fetch) {
@@ -50,7 +54,23 @@ export function linkedinStorage(config: SupabaseConfig, secret: string, transpor
     async disconnect() { await request('linkedin_connection', 'DELETE', current); },
     event: (args: { p_message_id: string; p_owner: string; p_action: string; p_context: string | null;
       p_version: string | null; p_text: string | null; p_media: string | null }) =>
-      request<'recorded' | 'ignored' | 'defer' | 'duplicate'>('rpc/greenline_linkedin_event', 'POST', {}, args),
+      request<'recorded' | 'ignored' | 'defer' | 'duplicate' | 'connect_required'>('rpc/greenline_linkedin_event', 'POST', {}, args),
+    reserve(job: Draft, hash: string) {
+      return request<string>('rpc/greenline_reserve_linkedin_post', 'POST', {}, { p_id: job.id, p_generation: job.generation, p_hash: hash });
+    },
+    async checkpoint(job: Draft, fields: Partial<Draft>) {
+      const rows = await request<Draft[]>('linkedin_drafts', 'PATCH', { id: 'eq.' + job.id, claimed_at: 'eq.' + job.claimed_at }, fields);
+      if (rows.length !== 1) throw new Error('LinkedIn draft claim was lost');
+    },
+    async mediaToClean() {
+      return request<Pick<Draft, 'id' | 'media_storage_path'>[]>('linkedin_drafts', 'GET', {
+        status: 'in.(published,rejected,failed,unknown)',
+        media_storage_path: 'not.is.null', claimed_at: 'is.null', select: 'id,media_storage_path', limit: '10',
+      });
+    },
+    async clearMedia(id: string, path: string) {
+      await request('linkedin_drafts', 'PATCH', { id: 'eq.' + id, media_storage_path: 'eq.' + path }, { media_storage_path: null });
+    },
     async claim() {
       const [job] = await request<Draft[]>('linkedin_drafts', 'GET', {
         claimed_at: 'is.null', or: '(status.in.(draft,prompt,revise,publish,reject),and(status.eq.review,card_id.is.null))',
@@ -69,8 +89,11 @@ export function linkedinStorage(config: SupabaseConfig, secret: string, transpor
       if (rows.length !== 1) throw new Error('LinkedIn draft claim was lost');
     },
     async expire() {
-      await request('linkedin_drafts', 'PATCH', { claimed_at: 'lt.' + new Date(Date.now() - 180_000).toISOString() },
+      await request('linkedin_drafts', 'PATCH', { claimed_at: 'lt.' + new Date(Date.now() - 300_000).toISOString() },
         { status: 'unknown', claimed_at: null, updated_at: new Date().toISOString() });
+      await request('linkedin_drafts', 'PATCH', { claimed_at: 'is.null', status: 'in.(draft,review,prompt,awaiting_edit,revise)',
+        updated_at: 'lt.' + new Date(Date.now() - 7 * 86400000).toISOString() },
+      { status: 'rejected', updated_at: new Date().toISOString() });
     },
   };
 }

@@ -83,12 +83,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     redirectUri: env.LINKEDIN_REDIRECT_URI?.trim() || new URL('/oauth/linkedin/callback',
       appBaseUrl || gmail?.redirectUri || required(env, 'APP_BASE_URL')).href,
     secureStateCookie: appBaseUrl?.startsWith('https://') === true,
+    apiVersion: env.LINKEDIN_API_VERSION?.trim() || '202609',
+    ffmpeg: env.LINKEDIN_FFMPEG_PATH?.trim(),
   } : undefined;
   if (linkedin) {
     const callback = new URL(linkedin.redirectUri);
     const local = callback.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(callback.hostname);
     if ((!local && callback.protocol !== 'https:') || callback.pathname !== '/oauth/linkedin/callback' ||
         callback.username || callback.password || callback.search || callback.hash) throw new Error('Invalid LINKEDIN_REDIRECT_URI');
+    if (!/^20\d{2}(?:0[1-9]|1[0-2])$/.test(linkedin.apiVersion)) throw new Error('Invalid LINKEDIN_API_VERSION');
   }
 
   return {
@@ -103,6 +106,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     },
     port,
     gmail,
+    appBaseUrl,
     gmailGemini: gmail ? loadGeminiConfig(env) : undefined,
     linkedin,
     linkedinGemini: linkedin ? loadGeminiConfig(env) : undefined,

@@ -52,7 +52,7 @@ export function createBackend(
       }
       return result;
     },
-  }, googleOAuth);
+  }, googleOAuth, gmailDb ? gmailDb.connections : undefined);
   if (!whatsapp && !sms && !providers) return server;
   if (!Number.isFinite(pollIntervalMs) || pollIntervalMs < 1000) {
     throw new Error('Greenline polling interval must be at least one second');

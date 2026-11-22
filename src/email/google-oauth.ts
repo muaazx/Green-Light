@@ -42,11 +42,12 @@ export function createGoogleOAuth(config: GoogleConfig, store: GmailConnections,
     `${cookieName}=${value}; Path=/oauth/google/callback; HttpOnly; SameSite=Lax; Max-Age=${age}${config.redirectUri.startsWith('https:') ? '; Secure' : ''}`;
   const password = 'Basic ' + Buffer.from('greenline:' + config.ownerPassword).toString('base64');
 
-  return async (req: IncomingMessage, res: ServerResponse, url: URL) => {
+  return async (req: IncomingMessage, res: ServerResponse, url: URL, dashboardStart = false) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    if (req.method !== 'GET') return res.writeHead(405, { Allow: 'GET' }).end();
-    if (url.pathname !== '/oauth/google/callback' && !equal(req.headers.authorization ?? '', password)) {
+    const fromDashboard = dashboardStart && req.method === 'POST' && url.pathname === '/oauth/google/start';
+    if (req.method !== 'GET' && !fromDashboard) return res.writeHead(405, { Allow: 'GET' }).end();
+    if (!fromDashboard && url.pathname !== '/oauth/google/callback' && !equal(req.headers.authorization ?? '', password)) {
       return res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Greenline Gmail"' }).end();
     }
     if (url.pathname === '/oauth/google/status') {
@@ -57,7 +58,7 @@ export function createGoogleOAuth(config: GoogleConfig, store: GmailConnections,
     if (url.pathname === '/oauth/google/start') {
       const state = randomBytes(24).toString('base64url');
       const verifier = randomBytes(32).toString('base64url');
-      const value = `${state}.${verifier}.${Date.now()}`;
+      const value = `${state}.${verifier}.${Date.now()}${fromDashboard ? '.dashboard' : ''}`;
       const params = new URLSearchParams({
         client_id: config.clientId, redirect_uri: config.redirectUri, response_type: 'code',
         scope: scopes.join(' '), access_type: 'offline', prompt: 'consent', state, login_hint: config.email,
@@ -71,25 +72,38 @@ export function createGoogleOAuth(config: GoogleConfig, store: GmailConnections,
     res.setHeader('Set-Cookie', cookie('', 0));
     const entry = (req.headers.cookie ?? '').split(/;\s*/).find(part => part.startsWith(cookieName + '='));
     const parts = entry?.slice(cookieName.length + 1).split('.') ?? [];
-    const [state, verifier, issued, signature] = parts;
+    const signature = parts.pop();
+    const [state, verifier, issued, mode] = parts;
+    const dashboard = mode === 'dashboard' && parts.length === 4 && !!signature &&
+      equal(signature, sign(parts.join('.')));
     const age = Date.now() - Number(issued);
     const code = url.searchParams.get('code');
-    if (parts.length !== 4 || !state || !verifier || !code || url.searchParams.has('error') ||
+    if ((!dashboard && parts.length !== 3) || !state || !verifier || !code || url.searchParams.has('error') ||
         !equal(state, url.searchParams.get('state') ?? '') || !(age >= 0 && age < 600000) ||
-        !equal(signature, sign(parts.slice(0, 3).join('.')))) return res.writeHead(400).end('Invalid or expired Google authorization.');
-
-    const tokens = await googleTokens(config, {
-      grant_type: 'authorization_code', code, redirect_uri: config.redirectUri, code_verifier: verifier,
-    }, transport);
-    const response = await transport('https://gmail.googleapis.com/gmail/v1/users/me/profile', {
-      headers: { Authorization: 'Bearer ' + tokens.accessToken }, redirect: 'error', signal: AbortSignal.timeout(10000),
-    });
-    if (!response.ok) throw new Error('Could not verify the Gmail mailbox');
-    const { emailAddress } = await response.json();
-    if (typeof emailAddress !== 'string' || emailAddress.toLowerCase() !== config.email) {
-      return res.writeHead(403).end('This Gmail mailbox is not configured for Greenline.');
+        !signature || !equal(signature, sign(parts.join('.')))) {
+      if (dashboard) return res.writeHead(303, { Location: '/dashboard?error=google' }).end();
+      return res.writeHead(400).end('Invalid or expired Google authorization.');
     }
-    await store.save({ email: config.email, connectedAt: new Date().toISOString(), ...tokens });
-    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Gmail connected. You can close this tab.');
+
+    try {
+      const tokens = await googleTokens(config, {
+        grant_type: 'authorization_code', code, redirect_uri: config.redirectUri, code_verifier: verifier,
+      }, transport);
+      const response = await transport('https://gmail.googleapis.com/gmail/v1/users/me/profile', {
+        headers: { Authorization: 'Bearer ' + tokens.accessToken }, redirect: 'error', signal: AbortSignal.timeout(10000),
+      });
+      if (!response.ok) throw new Error('Could not verify the Gmail mailbox');
+      const { emailAddress } = await response.json();
+      if (typeof emailAddress !== 'string' || emailAddress.toLowerCase() !== config.email) {
+        if (dashboard) return res.writeHead(303, { Location: '/dashboard?error=mailbox' }).end();
+        return res.writeHead(403).end('This Gmail mailbox is not configured for Greenline.');
+      }
+      await store.save({ email: config.email, connectedAt: new Date().toISOString(), ...tokens });
+      if (dashboard) return res.writeHead(303, { Location: '/dashboard?connected=google' }).end();
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Gmail connected. You can close this tab.');
+    } catch (error) {
+      if (dashboard) return res.writeHead(303, { Location: '/dashboard?error=google' }).end();
+      throw error;
+    }
   };
 }

@@ -20,15 +20,28 @@ export function gmailDatabase(config: SupabaseConfig, secret: string, transport 
     if (!response.ok) throw new Error('Gmail storage request failed');
     return response.status === 204 || method === 'POST' ? [] : response.json();
   }
-  const connections: GmailConnections = {
-    async read() {
-      const [row] = await request('gmail_connection', { id: 'eq.1', select: 'email,credentials,expires_at,connected_at' });
-      if (!row) return null;
+  function decode(row: { credentials: string; email: string; expires_at: string; connected_at: string }): GmailConnection {
       const [iv, tag, encrypted] = row.credentials.split('.').map((part: string) => Buffer.from(part, 'base64url'));
       const decipher = createDecipheriv('aes-256-gcm', key, iv);
       decipher.setAuthTag(tag);
       const tokens = JSON.parse(Buffer.concat([decipher.update(encrypted), decipher.final()]).toString('utf8'));
       return { ...tokens, email: row.email, expiresAt: row.expires_at, connectedAt: row.connected_at, sealed: row.credentials };
+  }
+  const connections: GmailConnections & { remove(): Promise<string | null> } = {
+    async read() {
+      const [row] = await request('gmail_connection', { id: 'eq.1', select: 'email,credentials,expires_at,connected_at' });
+      return row ? decode(row) : null;
+    },
+    async remove() {
+      const [row] = await request('gmail_connection', { id: 'eq.1', select: 'email,credentials,expires_at,connected_at' }, 'DELETE');
+      if (!row) return null;
+      try {
+        const connection = decode(row);
+        return connection.refreshToken || connection.accessToken;
+      } catch {
+        console.warn('Gmail connection cleared. Stored token could not be decrypted for revocation.');
+        return null;
+      }
     },
     async save(connection, previousSeal) {
       const iv = randomBytes(12);
@@ -102,7 +115,9 @@ function plainPart(part: GmailPart): GmailPart | undefined {
   }
 }
 
-export function createGmailProvider(config: GoogleConfig, db: ReturnType<typeof gmailDatabase>, transport = fetch): WorkflowProviders {
+type GmailPollDatabase = Omit<ReturnType<typeof gmailDatabase>, 'connections'> & { connections: GmailConnections };
+
+export function createGmailProvider(config: GoogleConfig, db: GmailPollDatabase, transport = fetch): WorkflowProviders {
   let refreshing: Promise<GmailConnection> | undefined;
   async function connection(rejectedToken?: string) {
     const current = await db.connections.read();

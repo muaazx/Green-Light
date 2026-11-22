@@ -78,6 +78,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     host: env.HOST?.trim() || '127.0.0.1',
     port,
     gmail,
+    adminPassword: env.GMAIL_OWNER_PASSWORD?.trim(),
+    secureDashboardCookie: env.NODE_ENV === 'production' || env.RENDER === 'true' || gmail?.redirectUri.startsWith('https:') === true,
     twilio: loadTwilioConfig(env),
     llm: loadLlmConfig(env),
     supabase: url && secretKey ? { url, secretKey } : undefined,

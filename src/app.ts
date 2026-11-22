@@ -4,6 +4,7 @@ import { supabaseReady } from './supabase.ts';
 import { handleWhatsAppWebhook } from './whatsapp/webhook.ts';
 import type { createWorkflow } from './workflow/workflow.ts';
 import type { createGoogleOAuth } from './email/google-oauth.ts';
+import { createDashboard, type DashboardConnections } from './dashboard/dashboard.ts';
 
 export function createApp(
   config: ReturnType<typeof loadConfig>,
@@ -11,10 +12,16 @@ export function createApp(
   onProbe = (action: string) => console.log(`WhatsApp sandbox tap received: ${action}`),
   workflow?: Pick<ReturnType<typeof createWorkflow>, 'handleOwnerEvent'>,
   googleOAuth?: ReturnType<typeof createGoogleOAuth>,
+  connections?: DashboardConnections,
 ) {
+  const dashboard = createDashboard(config, transport, connections, googleOAuth);
   return createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', 'http://localhost');
+      if (['/login', '/logout', '/dashboard', '/connect', '/dashboard/integrations/google/connect', '/dashboard/integrations/google/disconnect'].includes(url.pathname)) {
+        dashboard(req, res);
+        return;
+      }
       if (googleOAuth && ['/oauth/google/start', '/oauth/google/callback', '/oauth/google/status'].includes(url.pathname)) {
         await googleOAuth(req, res, url);
         return;

@@ -4,7 +4,7 @@ Greenline is a backend-only demo for Gmail triage, owner approval through a Meta
 
 ## Run locally
 
-Install Node.js 24 or newer. The backend has no runtime dependencies. The test suite uses an embedded Postgres engine to exercise the migrations with fictional messages.
+Install Node.js 24 or newer. Express renders the dashboard on the server. The test suite uses an embedded Postgres engine to exercise workflow migrations with fictional messages.
 
 ```powershell
 npm ci
@@ -47,6 +47,8 @@ Run `node --test test/workflow.test.ts` for the full simulated demo. It exercise
    Filter Render Logs for `whatsapp.webhook`. Each delivery logs the signature result and request ID. Message entries show the masked sender, match result, event type, recognized Greenline button ID or text length, and action such as `awaiting_edit` or `revision_queued`. Logs omit tokens, signatures, full phone numbers, and message text.
 
 ## Gmail connection
+
+Open `/dashboard` and sign in with `GMAIL_OWNER_PASSWORD`. The dashboard uses an eight-hour session cookie and exposes Gmail Connect, Reconnect, and Disconnect controls. Apply [the Gmail disconnect migration](supabase/migrations/202611220002_gmail_disconnect.sql) to grant the server permission to remove the stored Gmail connection. Disconnect clears credentials before attempting Google token revocation.
 
 Apply [the Gmail connection migration](supabase/migrations/202611210001_gmail_connection.sql) before enabling Gmail. Enable the Gmail API for a Google OAuth web application, register the exact HTTPS `GOOGLE_REDIRECT_URI` ending in `/oauth/google/callback`, and add the test mailbox to the consent screen's test users if the app is in Testing.
 

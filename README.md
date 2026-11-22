@@ -91,3 +91,11 @@ Greenline records the Twilio message SID when Twilio accepts an SMS. Ambiguous s
 Use **Connect Number**, **Change Number**, or **Disconnect** on the **WhatsApp & Urgent SMS** card to manage the owner’s recipients. Enter the country code with a leading `+`. The WhatsApp number also receives urgent SMS unless you enter a separate SMS number. Apply [the owner recipients migration](supabase/migrations/202611220004_owner_recipients.sql) before deploying these controls.
 
 Until the first save or disconnect, Greenline uses `WHATSAPP_OWNER_ID` (or `ALLOWED_SENDER_PHONE`) and `URGENT_ALERT_PHONE_NUMBER` as fallbacks. Meta and Twilio credentials and sender settings still come from Render. Set optional `WHATSAPP_DISPLAY_PHONE` to the **business sender’s** international number to show **Open WhatsApp & Say Hi**. For the demo, add the linked recipient to the Meta sandbox allowlist and have them message the business number to open the 24-hour messaging window. Twilio trial accounts may also require verification of the SMS recipient.
+
+## Public legal pages
+
+`/privacy` and `/terms` are public and default to French. Add `?lang=en` for the English versions. Use the public privacy URL in OAuth app settings.
+
+Set `LEGAL_ENTITY_NAME`, `LEGAL_ENTITY_ADDRESS`, and `LEGAL_CONTACT_EMAIL` to the verified operator details before public or client use. Demo defaults are Greenline, France, and the connected Gmail address or `privacy@greenline.app`. The fallback address is displayed publicly. `LEGAL_SIRET`, `LEGAL_PUBLICATION_DIRECTOR`, and `LEGAL_CONTACT_PHONE` display when configured. Complete all disclosures applicable to your entity, including registration, publication director, and publisher and host contact details.
+
+The notices describe current disconnect and storage behavior. Disconnecting integrations leaves prior workflow records in Supabase. Before using real client data or submitting for OAuth review, confirm and document concrete retention periods or criteria, the operator’s role, provider contracts and international transfer safeguards, and compatibility of the selected AI provider and account tier with Google’s Limited Use requirements. Google OAuth permission alone does not establish a GDPR legal basis.

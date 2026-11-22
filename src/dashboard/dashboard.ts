@@ -4,7 +4,7 @@ import type { loadConfig } from '../config.ts';
 import type { createGoogleOAuth, GmailConnections } from '../email/google-oauth.ts';
 import { supabaseReady } from '../supabase.ts';
 import { normalizePhone, type recipientStore } from '../recipients.ts';
-import { dashboardPage, loginPage } from './views.ts';
+import { dashboardPage, legalPage, loginPage } from './views.ts';
 
 export type DashboardConnections = Pick<GmailConnections, 'read'> & { remove(calendar?: boolean): Promise<string | null> };
 const sessionCookie = 'greenline_admin';
@@ -59,6 +59,18 @@ export function createDashboard(
     next();
   });
   const form = express.urlencoded({ extended: false, limit: '4kb' });
+  app.get(['/privacy', '/terms'], async (req, res) => {
+    let email = config.legal.email;
+    if (!email && connections) {
+      const connection = await connections.read().catch(() => null);
+      if (connection?.gmailEnabled !== false) email = connection?.email;
+    }
+    const language = req.query.lang === 'en' ? 'en' : 'fr';
+    res.set('Content-Language', language);
+    res.send(legalPage(req.path === '/terms' ? 'terms' : 'privacy', language, !!session(req), {
+      ...config.legal, email: email || 'privacy@greenline.app',
+    }));
+  });
   app.get('/login', (req, res) => {
     if (session(req)) return res.redirect('/dashboard');
     return res.status(password ? 200 : 503).send(loginPage(password ? undefined : 'Dashboard login is not configured.'));

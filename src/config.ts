@@ -79,6 +79,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
 
   return {
     host: env.HOST?.trim() || '127.0.0.1',
+    legal: {
+      entity: env.LEGAL_ENTITY_NAME?.trim() || 'Greenline',
+      email: env.LEGAL_CONTACT_EMAIL?.trim(),
+      address: env.LEGAL_ENTITY_ADDRESS?.trim() || 'France',
+      siret: env.LEGAL_SIRET?.trim(),
+      director: env.LEGAL_PUBLICATION_DIRECTOR?.trim(),
+      phone: env.LEGAL_CONTACT_PHONE?.trim(),
+    },
     port,
     gmail,
     calendar: loadCalendarConfig(env),

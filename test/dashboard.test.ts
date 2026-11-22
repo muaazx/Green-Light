@@ -7,6 +7,35 @@ import { createBackend } from '../src/backend.ts';
 import { loadConfig } from '../src/config.ts';
 import { createGmailProvider, gmailDatabase } from '../src/email/gmail.ts';
 
+test('public legal notices default to French, translate to English, and show verified operator settings', async t => {
+  const server = createBackend(loadConfig({
+    LEGAL_ENTITY_NAME: 'Example & Co', LEGAL_CONTACT_EMAIL: 'data@example.test',
+    LEGAL_ENTITY_ADDRESS: '10 rue <Exemple>', LEGAL_SIRET: '12345678901234',
+  }));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  for (const [path, french, english] of [
+    ['/privacy', /Politique de confidentialité.*RGPD.*CNIL/s, /Privacy Policy.*Article 6 GDPR.*Limited Use/s],
+    ['/terms', /Conditions générales d’utilisation.*LCEN.*Droit applicable/s, /Terms of Service.*French LCEN.*Governing law/s],
+  ] as const) {
+    for (const [query, lang, expected] of [['', 'fr', french], ['?lang=en', 'en', english]] as const) {
+      const response = await fetch(base + path + query, { redirect: 'manual' });
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('set-cookie'), null);
+      assert.equal(response.headers.get('content-language'), lang);
+      const html = await response.text();
+      assert.match(html, expected);
+      assert.match(html, /data@example.test/);
+      assert.match(html, /Example &amp; Co/);
+      assert.match(html, /href="\/login"/);
+      assert.match(html, /class="mark"[^>]*><svg/);
+      if (path === '/terms') assert.match(html, /12345678901234/);
+    }
+  }
+});
+
 test('dashboard Gmail and Calendar controls and signed agenda commands work behind the HTTPS proxy', async t => {
   const config = loadConfig({
     GOOGLE_CLIENT_ID: 'fictional-client', GOOGLE_CLIENT_SECRET: 'fictional-secret',
@@ -105,6 +134,9 @@ test('dashboard Gmail and Calendar controls and signed agenda commands work behi
   });
   assert.equal((await get('/dashboard')).headers.get('location'), '/login');
   assert.equal((await get('/connect')).headers.get('location'), '/login');
+  const signIn = await (await get('/login')).text();
+  assert.match(signIn, /href="\/privacy".*href="\/terms"/s);
+  assert.match(await (await get('/privacy')).text(), /privacy@greenline.app/);
   const wrong = await post('/login', { password: 'wrong' });
   assert.equal(wrong.status, 401);
   assert.match(await wrong.text(), /The password was incorrect/);
@@ -121,6 +153,8 @@ test('dashboard Gmail and Calendar controls and signed agenda commands work behi
   assert.equal((await get('/dashboard', session + 'x')).headers.get('location'), '/login');
   assert.equal((await get('/connect', session)).headers.get('location'), '/dashboard');
   const disconnected = await (await get('/dashboard', session)).text();
+  assert.match(disconnected, /href="\/privacy".*href="\/terms"/s);
+  assert.match(await (await get('/terms?lang=en', session)).text(), /href="\/dashboard">Back to Dashboard/);
   assert.match(disconnected, />Disconnected</);
   assert.match(disconnected, />Connect Gmail</);
   assert.match(disconnected, /Google Calendar.*LinkedIn Publishing/s);
@@ -133,6 +167,7 @@ test('dashboard Gmail and Calendar controls and signed agenda commands work behi
   const oauthCookie = start.headers.get('set-cookie')!.split(';')[0];
   const callback = await get('/oauth/google/callback?code=fictional&state=' + consent.searchParams.get('state'), oauthCookie);
   assert.equal(callback.headers.get('location'), '/dashboard?connected=google');
+  assert.match(await (await get('/privacy')).text(), /mailto:owner@example.test/);
   const connected = await (await get('/dashboard?connected=google', session)).text();
   assert.match(connected, /Gmail connected/);
   assert.match(connected, /owner@example.test/);

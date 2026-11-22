@@ -1,6 +1,8 @@
+import { readFileSync } from 'node:fs';
 import type { loadConfig } from '../config.ts';
 import type { Recipients } from '../recipients.ts';
 import { integrationIcons } from './integration-icons.ts';
+import { privacySections, termsSections, type LegalKind, type LegalLanguage, type LegalOperator } from './legal.ts';
 
 const styles = `
 :root {
@@ -28,8 +30,8 @@ h1 { font: 700 1.5rem/1.25 var(--heading); letter-spacing: -.025em; }
 .top, .top-actions, .brand, .card-head, .actions, .phone-buttons { display: flex; align-items: center; gap: 10px; }
 .top { justify-content: space-between; min-height: 56px; padding-block: 4px; }
 .brand { font: 700 .94rem/1.25 var(--heading); }
-.mark { display: grid; place-items: center; flex: 0 0 32px; width: 32px; height: 32px; border-radius: 8px; }
-.mark { background: var(--ink); color: white; }
+.mark { display: block; flex: 0 0 32px; width: 32px; height: 32px; }
+.mark svg { display: block; width: 100%; height: 100%; }
 .intro { margin: 22px 0 14px; }
 .intro p, .subtitle, .login p { margin-top: 4px; color: var(--muted); font-size: .875rem; line-height: 1.5; }
 .grid, .summary { display: grid; gap: 12px; }
@@ -107,14 +109,34 @@ h1 { font: 700 1.5rem/1.25 var(--heading); letter-spacing: -.025em; }
   .summary dd { margin: 0; text-align: right; }
   .top-actions { gap: 5px; }
 }
+.legal-shell { width: min(calc(100% - 32px), 820px); margin-inline: auto; }
+.legal-nav, .legal-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.legal-nav a, .legal-links a { color: var(--text); text-underline-offset: 3px; }
+.legal-nav { font-size: .8125rem; }
+.language-switch { display: flex; align-items: center; gap: 7px; }
+.language-switch [aria-current] { color: var(--ink); font-weight: 600; }
+.legal-copy { color: #334155; font-size: 15px; line-height: 1.7; padding-block: 32px 12px; overflow-wrap: anywhere; }
+.legal-copy h1, .legal-copy h2 { color: #0f172a; }
+.legal-copy h2 { font: 700 1.05rem/1.4 var(--heading); margin-bottom: 8px; }
+.legal-copy section { border-top: 1px solid #e2e8f0; margin-top: 19px; padding-top: 16px; }
+.legal-copy ul { padding-left: 22px; margin: 0; }
+.legal-copy li + li { margin-top: 7px; }
+.legal-copy a { color: #075a40; text-underline-offset: 3px; }
+.legal-links { border-top: 1px solid #e2e8f0; padding: 12px 0 18px; font-size: .75rem; }
+.login-shell .legal-links { max-width: 400px; margin-inline: auto; justify-content: center; }
+.login-shell .login { margin-bottom: 16px; }
+@media (max-width: 440px) {
+  .legal-top { flex-wrap: wrap; padding-block: 8px; }
+  .legal-copy { padding-top: 22px; }
+}
 `;
 
 function escape(value: string) {
   return value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
 }
 
-function page(title: string, body: string) {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+function page(title: string, body: string, language: LegalLanguage = 'en') {
+  return `<!doctype html><html lang="${language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${title} | Greenline</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -122,13 +144,44 @@ function page(title: string, body: string) {
   <style>${styles}</style></head><body>${body}</body></html>`;
 }
 
-const brand = '<div class="brand"><span class="mark" aria-hidden="true">G</span>Greenline</div>';
+const brandMark = readFileSync(new URL('../../assets/brand/greenline-mark.svg', import.meta.url), 'utf8');
+const brand = `<div class="brand"><span class="mark" aria-hidden="true">${brandMark}</span>Greenline</div>`;
+const legalLabels = {
+  fr: { privacy: 'Politique de confidentialité', terms: 'Conditions générales d’utilisation et mentions légales' },
+  en: { privacy: 'Privacy Policy', terms: 'Terms of Service & Legal Notices' },
+};
+
+function legalLinks(language?: LegalLanguage) {
+  const labels = language ? legalLabels[language] : { privacy: 'Privacy Policy', terms: 'Terms of Service' };
+  const query = language === 'en' ? '?lang=en' : '';
+  return `<footer class="legal-links"><a href="/privacy${query}">${escape(labels.privacy)}</a><a href="/terms${query}">${escape(labels.terms)}</a></footer>`;
+}
+
+export function legalPage(kind: LegalKind, language: LegalLanguage, signedIn: boolean, operator: LegalOperator) {
+  const safeOperator = { entity: escape(operator.entity), email: escape(operator.email), address: escape(operator.address),
+    siret: operator.siret && escape(operator.siret), director: operator.director && escape(operator.director),
+    phone: operator.phone && escape(operator.phone) };
+  const sections = (kind === 'privacy' ? privacySections : termsSections)(language, safeOperator);
+  const title = escape(legalLabels[language][kind]);
+  const navigation = language === 'fr'
+    ? (signedIn ? 'Retour au tableau de bord' : 'Se connecter')
+    : (signedIn ? 'Back to Dashboard' : 'Sign In');
+  const languageLink = (option: LegalLanguage) =>
+    `<a href="/${kind}?lang=${option}" hreflang="${option}" lang="${option}"${option === language ? ' aria-current="page"' : ''}>${option.toUpperCase()}</a>`;
+  return page(title, `<header class="masthead"><div class="legal-shell top legal-top">${brand}
+    <nav class="legal-nav"><span class="language-switch">${languageLink('fr')}<span aria-hidden="true">|</span>${languageLink('en')}</span>
+    <a href="${signedIn ? '/dashboard' : '/login'}">${navigation}</a></nav></div></header>
+    <div class="legal-shell"><main class="legal-copy"><h1>${title}</h1>
+    ${sections.map(([heading, body], index) => `<section><h2>${index + 1}. ${heading}</h2>${body.startsWith('<ul>') ? body : `<p>${body}</p>`}</section>`).join('')}
+    </main>${legalLinks(language)}</div>`, language);
+}
+
 export function loginPage(error?: string) {
-  return page('Sign in', `<main class="shell"><section class="login">${brand}<h1>Sign in</h1><p>Manage your Greenline connections.</p>
+  return page('Sign in', `<div class="shell login-shell"><main class="login">${brand}<h1>Sign in</h1><p>Manage your Greenline connections.</p>
   ${error ? `<div class="flash warn" role="alert">${escape(error)}</div>` : ''}
   <form method="post" action="/login"><label for="password">Owner password</label>
   <input id="password" name="password" type="password" autocomplete="current-password" required>
-  <button class="button primary" type="submit">Sign In</button></form></section></main>`);
+  <button class="button primary" type="submit">Sign In</button></form></main>${legalLinks()}</div>`);
 }
 
 interface DashboardData {
@@ -246,7 +299,7 @@ export function dashboardPage({ config, systemReady, mailbox, canConnect, canSen
   ${card('LinkedIn Publishing', 'Social Content Assistant', 'linkedin', pill('Coming Soon'), 'Publishing integration in development', [
     'Turn job-site notes or photos into ready-to-post updates', 'Review and approve posts on WhatsApp before publishing',
   ], '')}
-  </section></main>
+  </section></main><div class="shell">${legalLinks()}</div>
   <script nonce="${nonce}">document.querySelectorAll('[data-disconnect]').forEach(function(form){
     form.addEventListener('submit',function(event){
       if(!window.confirm('Disconnect this integration from Greenline?')) event.preventDefault();

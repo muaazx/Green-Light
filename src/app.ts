@@ -20,7 +20,7 @@ export function createApp(
   return createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', 'http://localhost');
-      if (['/login', '/logout', '/dashboard', '/connect', '/dashboard/integrations/google/connect', '/dashboard/integrations/google/disconnect',
+      if (['/privacy', '/terms', '/login', '/logout', '/dashboard', '/connect', '/dashboard/integrations/google/connect', '/dashboard/integrations/google/disconnect',
         '/oauth/google/calendar/start', '/dashboard/integrations/calendar/disconnect', '/dashboard/integrations/calendar/send-brief',
         '/dashboard/integrations/whatsapp/connect', '/dashboard/integrations/whatsapp/disconnect'].includes(url.pathname)) {
         dashboard(req, res);

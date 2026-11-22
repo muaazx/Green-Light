@@ -3,6 +3,7 @@ import express, { type ErrorRequestHandler, type Request } from 'express';
 import type { loadConfig } from '../config.ts';
 import type { createGoogleOAuth, GmailConnections } from '../email/google-oauth.ts';
 import { supabaseReady } from '../supabase.ts';
+import { normalizePhone, type recipientStore } from '../recipients.ts';
 import { dashboardPage, loginPage } from './views.ts';
 
 export type DashboardConnections = Pick<GmailConnections, 'read'> & { remove(calendar?: boolean): Promise<string | null> };
@@ -19,6 +20,7 @@ export function createDashboard(
   config: ReturnType<typeof loadConfig>, transport: typeof fetch,
   connections?: DashboardConnections, googleOAuth?: ReturnType<typeof createGoogleOAuth>,
   sendBrief?: () => Promise<boolean>,
+  recipients?: ReturnType<typeof recipientStore>,
 ) {
   const app = express();
   app.disable('x-powered-by');
@@ -81,17 +83,19 @@ export function createDashboard(
   });
   app.get('/connect', (_req, res) => res.redirect('/dashboard'));
   app.get('/dashboard', async (req, res) => {
-    const [systemReady, mailbox] = await Promise.all([
+    const [systemReady, mailbox, phones] = await Promise.all([
       config.supabase ? supabaseReady(config.supabase, transport) : false,
       connections?.read().then(connection => ({
         email: connection?.gmailEnabled === false ? undefined : connection?.email,
         calendarEmail: connection?.calendarConnected ? connection.email : undefined, unavailable: false,
       })).catch(() => ({ email: undefined, calendarEmail: undefined, unavailable: true })),
+      recipients?.resolve().catch(() => null),
     ]);
     const nonce = randomBytes(18).toString('base64');
     res.set('Content-Security-Policy', `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; form-action 'self' https://accounts.google.com; frame-ancestors 'none'; base-uri 'none'`);
     res.send(dashboardPage({
       config, systemReady, mailbox, nonce, csrf: res.locals.csrf, canConnect: !!googleOAuth, canSendBrief: !!sendBrief, query: req.query,
+      phones, canManagePhones: !!recipients && phones !== null,
     }));
   });
   app.get('/oauth/google/calendar/start', async (req, res) => {
@@ -108,6 +112,29 @@ export function createDashboard(
   app.post('/logout', (req, res) => {
     res.clearCookie(sessionCookie, cookieOptions(req));
     res.redirect(303, '/login');
+  });
+  app.post('/dashboard/integrations/whatsapp/connect', async (req, res) => {
+    const whatsapp = normalizePhone(req.body?.whatsapp_phone);
+    const smsInput = req.body?.sms_phone;
+    const sms = smsInput === undefined || (typeof smsInput === 'string' && !smsInput.trim())
+      ? whatsapp : normalizePhone(smsInput);
+    if (!whatsapp || !sms) return res.redirect(303, '/dashboard?error=invalid_whatsapp_phone');
+    try {
+      if (!recipients) throw new Error('Recipient storage is unavailable');
+      await recipients.save(whatsapp, sms);
+      return res.redirect(303, '/dashboard?connected=whatsapp');
+    } catch {
+      return res.redirect(303, '/dashboard?error=whatsapp_settings');
+    }
+  });
+  app.post('/dashboard/integrations/whatsapp/disconnect', async (_req, res) => {
+    try {
+      if (!recipients) throw new Error('Recipient storage is unavailable');
+      await recipients.save(null, null);
+      return res.redirect(303, '/dashboard?disconnected=whatsapp');
+    } catch {
+      return res.redirect(303, '/dashboard?error=whatsapp_settings');
+    }
   });
   app.post('/dashboard/integrations/google/connect', async (req, res) => {
     if (!googleOAuth) return res.redirect(303, '/dashboard?error=google');

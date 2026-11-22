@@ -1,17 +1,18 @@
 import { loadLlmConfig } from './llm/provider.ts';
 import { loadTwilioConfig } from './sms/twilio.ts';
 import { loadCalendarConfig } from './calendar.ts';
+import { normalizePhone } from './recipients.ts';
 
 export interface WhatsAppWebhookConfig {
   appSecret: string;
   verifyToken: string;
   phoneNumberId: string;
-  ownerId: string;
+  ownerId?: string;
 }
 
 export interface WhatsAppSendConfig {
   phoneNumberId: string;
-  ownerId: string;
+  ownerId?: string;
   accessToken: string;
   graphVersion: string;
 }
@@ -24,8 +25,9 @@ export function required(env: NodeJS.ProcessEnv, key: string): string {
 
 export function whatsappIds(env: NodeJS.ProcessEnv) {
   const phoneNumberId = required(env, 'WHATSAPP_PHONE_NUMBER_ID');
-  const ownerId = required(env, 'WHATSAPP_OWNER_ID');
-  if (!/^\d+$/.test(phoneNumberId) || !/^[1-9]\d{6,14}$/.test(ownerId)) {
+  const suppliedOwner = env.WHATSAPP_OWNER_ID?.trim() || env.ALLOWED_SENDER_PHONE?.trim();
+  const ownerId = suppliedOwner?.replace(/^\+/, '');
+  if (!/^\d+$/.test(phoneNumberId) || (ownerId && !/^[1-9]\d{6,14}$/.test(ownerId))) {
     throw new Error('Use a numeric WhatsApp phone number ID and an international owner number without a plus sign');
   }
   return { phoneNumberId, ownerId };
@@ -57,7 +59,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
 
   const appSecret = env.META_APP_SECRET?.trim() || env.WHATSAPP_APP_SECRET?.trim();
   const verifyToken = env.WHATSAPP_VERIFY_TOKEN?.trim() || env.META_WEBHOOK_VERIFY_TOKEN?.trim();
-  const whatsapp = appSecret && verifyToken && env.WHATSAPP_PHONE_NUMBER_ID?.trim() && env.WHATSAPP_OWNER_ID?.trim()
+  const whatsapp = appSecret && verifyToken && env.WHATSAPP_PHONE_NUMBER_ID?.trim()
     ? { appSecret, verifyToken, ...whatsappIds(env) }
     : undefined;
   const gmail = env.GOOGLE_CLIENT_ID?.trim() ? {
@@ -86,6 +88,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     llm: loadLlmConfig(env),
     supabase: url && secretKey ? { url, secretKey } : undefined,
     whatsapp,
+    whatsappDisplayPhone: normalizePhone(env.WHATSAPP_DISPLAY_PHONE),
     whatsappSend: whatsapp && env.WHATSAPP_ACCESS_TOKEN?.trim() ? loadWhatsAppSendConfig(env) : undefined,
   };
 }

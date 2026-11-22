@@ -4,6 +4,7 @@ import { supabaseReady } from './supabase.ts';
 import { handleWhatsAppWebhook, type WhatsAppOwnerHandler } from './whatsapp/webhook.ts';
 import type { createGoogleOAuth } from './email/google-oauth.ts';
 import { createDashboard, type DashboardConnections } from './dashboard/dashboard.ts';
+import type { recipientStore } from './recipients.ts';
 
 export function createApp(
   config: ReturnType<typeof loadConfig>,
@@ -13,13 +14,15 @@ export function createApp(
   googleOAuth?: ReturnType<typeof createGoogleOAuth>,
   connections?: DashboardConnections,
   sendBrief?: () => Promise<boolean>,
+  recipients?: ReturnType<typeof recipientStore>,
 ) {
-  const dashboard = createDashboard(config, transport, connections, googleOAuth, sendBrief);
+  const dashboard = createDashboard(config, transport, connections, googleOAuth, sendBrief, recipients);
   return createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', 'http://localhost');
       if (['/login', '/logout', '/dashboard', '/connect', '/dashboard/integrations/google/connect', '/dashboard/integrations/google/disconnect',
-        '/oauth/google/calendar/start', '/dashboard/integrations/calendar/disconnect', '/dashboard/integrations/calendar/send-brief'].includes(url.pathname)) {
+        '/oauth/google/calendar/start', '/dashboard/integrations/calendar/disconnect', '/dashboard/integrations/calendar/send-brief',
+        '/dashboard/integrations/whatsapp/connect', '/dashboard/integrations/whatsapp/disconnect'].includes(url.pathname)) {
         dashboard(req, res);
         return;
       }
@@ -39,7 +42,7 @@ export function createApp(
         return;
       }
       if (url.pathname === '/webhooks/whatsapp' && config.whatsapp) {
-        await handleWhatsAppWebhook(req, res, url, config.whatsapp, onProbe, workflow?.handleOwnerEvent);
+        await handleWhatsAppWebhook(req, res, url, config.whatsapp, onProbe, workflow?.handleOwnerEvent, recipients?.resolve);
         return;
       }
       res.writeHead(404).end();

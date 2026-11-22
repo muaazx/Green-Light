@@ -100,6 +100,7 @@ export function createCalendarBrief(
   claim: (key: string) => Promise<boolean>,
   sendText: (text: string) => Promise<unknown>,
   transport = fetch,
+  canSend?: () => Promise<boolean>,
 ) {
   let completedDay: string | undefined;
   async function send(now = new Date(), trigger?: string) {
@@ -134,6 +135,7 @@ export function createCalendarBrief(
       url.searchParams.set('pageToken', page.nextPageToken);
     }
     // Reserve before sending so an ambiguous WhatsApp response cannot cause duplicate delivery.
+    if (canSend && !await canSend()) return false;
     const accepted = !trigger || await claim(daily ? day.date : trigger);
     if (daily) completedDay = day.date;
     if (!accepted) return false;

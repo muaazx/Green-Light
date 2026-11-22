@@ -9,6 +9,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { createApp } from '../src/app.ts';
 import { createBackend } from '../src/backend.ts';
 import { loadConfig } from '../src/config.ts';
+import { normalizePhone } from '../src/recipients.ts';
 import { createTwilioSender, loadTwilioConfig } from '../src/sms/twilio.ts';
 import { supabaseWorkflowRpc } from '../src/supabase.ts';
 import { workflowStore, type IncomingEmail } from '../src/workflow/store.ts';
@@ -26,7 +27,7 @@ async function localDatabase(t: TestContext) {
   const db = new PGlite();
   t.after(() => db.close());
   await db.exec('create role anon; create role authenticated; create role service_role bypassrls');
-  for (const migration of ['202611190001_demo_foundation', '202611200001_demo_workflows', '202611200002_whatsapp_edit_prompts', '202611210003_whatsapp_owner_receipts', '202611220001_urgent_sms_context']) {
+  for (const migration of ['202611190001_demo_foundation', '202611200001_demo_workflows', '202611200002_whatsapp_edit_prompts', '202611210003_whatsapp_owner_receipts', '202611220001_urgent_sms_context', '202611220004_owner_recipients']) {
     const sql = await readFile(new URL(`../supabase/migrations/${migration}.sql`, import.meta.url), 'utf8');
     await db.exec(sql);
   }
@@ -37,6 +38,15 @@ async function localDatabase(t: TestContext) {
     const url = new URL(String(input));
     assert.equal(url.origin, supabase.url);
     assert.equal(new Headers(init?.headers).get('apikey'), supabase.secretKey);
+    if (init?.method === 'HEAD') return new Response(null, { status: 200 });
+    if (url.pathname.endsWith('/owner_recipients')) {
+      if (init?.method !== 'POST') return Response.json((await db.query('select * from public.owner_recipients')).rows);
+      const { whatsapp_connected, whatsapp_phone, sms_phone } = JSON.parse(String(init.body));
+      await db.query(`insert into public.owner_recipients values (1, $1, $2, $3)
+        on conflict (id) do update set whatsapp_connected=$1, whatsapp_phone=$2, sms_phone=$3`,
+      [whatsapp_connected, whatsapp_phone, sms_phone]);
+      return new Response(null, { status: 204 });
+    }
     const name = url.pathname.match(/^\/rest\/v1\/rpc\/(greenline_[a-z_]+)$/)?.[1];
     assert.ok(name);
     const entries = Object.entries(JSON.parse(String(init?.body)));
@@ -49,6 +59,102 @@ async function localDatabase(t: TestContext) {
   return { db, supabase, transport };
 }
 
+test('normalizes E.164 phone formatting and rejects invalid phone inputs', () => {
+  assert.equal(normalizePhone('+33 6 12-34-56-78'), '+33612345678');
+  assert.equal(normalizePhone('+92 300 1234567'), '+923001234567');
+  for (const invalid of ['33612345678', '+0123456789', '+1234567', '+1234567890123456', '++33612345678', '+33612345678 ext 2', ['+33612345678']]) {
+    assert.equal(normalizePhone(invalid), undefined);
+  }
+});
+
+test('dashboard phone changes control the signed webhook and WhatsApp and Twilio deliveries', async t => {
+  const { db, supabase, transport: sql } = await localDatabase(t);
+  const config = loadConfig({
+    SUPABASE_URL: supabase.url, SUPABASE_SECRET_KEY: supabase.secretKey, GMAIL_OWNER_PASSWORD: 'fictional-admin',
+    META_APP_SECRET: appSecret, WHATSAPP_VERIFY_TOKEN: 'fictional-verify', WHATSAPP_PHONE_NUMBER_ID: phoneNumberId,
+    WHATSAPP_OWNER_ID: ownerNumber, WHATSAPP_ACCESS_TOKEN: 'fictional-token', WHATSAPP_DISPLAY_PHONE: '+15550100444',
+    TWILIO_ACCOUNT_SID: 'AC' + '2'.repeat(32), TWILIO_AUTH_TOKEN: 'fictional-token',
+    TWILIO_FROM_NUMBER: '+15550100111', URGENT_ALERT_PHONE_NUMBER: '+15550100122',
+  });
+  const sms: string[] = [];
+  const whatsapp: string[] = [];
+  const logs: string[] = [];
+  t.mock.method(console, 'log', (value: string) => logs.push(value));
+  const transport: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.origin === supabase.url) return sql(input, init);
+    if (url.hostname === 'api.twilio.com') {
+      sms.push(new URLSearchParams(String(init?.body)).get('To')!);
+      return Response.json({ sid: 'SM' + '1'.repeat(32), status: 'queued' });
+    }
+    assert.equal(url.hostname, 'graph.facebook.com');
+    whatsapp.push(JSON.parse(String(init?.body)).to);
+    return Response.json({ messages: [{ id: 'wamid.phone-test-' + whatsapp.length }] });
+  };
+  const server = createBackend(config, { transport, pollIntervalMs: 1000, reportIssue: () => {} });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const post = (path: string, fields: Record<string, string>, cookie = '') => fetch(base + path, {
+    method: 'POST', redirect: 'manual', body: new URLSearchParams(fields), headers: { Cookie: cookie },
+  });
+  const login = await post('/login', { password: 'fictional-admin' });
+  const cookie = login.headers.get('set-cookie')!.split(';')[0];
+  const page = () => fetch(base + '/dashboard', { headers: { Cookie: cookie } }).then(res => res.text());
+  const before = await page();
+  const csrf = /name="csrf" value="([^"]+)"/.exec(before)![1];
+  assert.match(before, /•••• 0123/);
+  const connect = '/dashboard/integrations/whatsapp/connect';
+  const disconnect = '/dashboard/integrations/whatsapp/disconnect';
+  assert.equal((await post(connect, { csrf, whatsapp_phone: '+33612345678' })).headers.get('location'), '/login');
+  assert.equal((await post(connect, { whatsapp_phone: '+33612345678' }, cookie)).status, 403);
+  assert.equal((await post(connect, { csrf, whatsapp_phone: '33612345678' }, cookie)).headers.get('location'), '/dashboard?error=invalid_whatsapp_phone');
+  assert.equal((await post(connect, { csrf, whatsapp_phone: '+33 6 12 34 56 78' }, cookie)).headers.get('location'), '/dashboard?connected=whatsapp');
+  assert.deepEqual((await db.query('select whatsapp_phone,sms_phone from public.owner_recipients')).rows,
+    [{ whatsapp_phone: '+33612345678', sms_phone: '+33612345678' }]);
+  await post(connect, { csrf, whatsapp_phone: '+33 6 12 34 56 78', sms_phone: '+92 300 1234567' }, cookie);
+  const linked = await page();
+  assert.match(linked, /•••• 5678.*•••• 4567/);
+  assert.match(linked, /https:\/\/wa.me\/15550100444\?text=hi/);
+  assert.doesNotMatch(linked, /33612345678|923001234567/);
+
+  async function probe(from: string) {
+    const body = JSON.stringify({ object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'messages',
+      value: { metadata: { phone_number_id: phoneNumberId }, messages: [{ from, type: 'interactive',
+        interactive: { type: 'button_reply', button_reply: { id: 'greenline-probe:approve' } } }] },
+    }] }] });
+    const signature = createHmac('sha256', appSecret).update(body).digest('hex');
+    assert.equal((await fetch(base + '/webhooks/whatsapp', {
+      method: 'POST', body, headers: { 'X-Hub-Signature-256': 'sha256=' + signature },
+    })).status, 200);
+  }
+  const workflow = createWorkflow(workflowStore(supabaseWorkflowRpc(supabase, sql)), {});
+  async function runUrgent(id: string, status: 'sent' | 'failed') {
+    await workflow.ingest({ ...fixture, id, threadId: id, subject: 'Water leak', body: 'The pipe is leaking.' });
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const count = (await db.query<{ count: number }>('select count(*)::int as count from public.delivery_jobs where status = $1', [status])).rows[0].count;
+      if (count === 2) return;
+      await delay(30);
+    }
+    assert.fail('Urgent SMS and review jobs did not reach ' + status);
+  }
+  await probe(ownerNumber);
+  await probe('33612345678');
+  await runUrgent('linked', 'sent');
+  assert.deepEqual(whatsapp, ['33612345678']);
+  assert.deepEqual(sms, ['+923001234567']);
+  assert.equal((await post(disconnect, {}, cookie)).status, 403);
+  assert.equal((await post(disconnect, { csrf }, cookie)).headers.get('location'), '/dashboard?disconnected=whatsapp');
+  assert.match(await page(), />Connect Number</);
+  await probe('33612345678');
+  await probe(ownerNumber);
+  assert.equal(logs.filter(log => log.includes('"action":"probe"')).length, 1);
+  await runUrgent('disconnected', 'failed');
+  assert.equal(whatsapp.length, 1);
+  assert.equal(sms.length, 1);
+});
+
 test('urgent email intake sends one Twilio alert, persists its SID, and reports safe API errors', async t => {
   const { db, supabase, transport } = await localDatabase(t);
   const sid = 'SM' + '1'.repeat(32);
@@ -57,6 +163,7 @@ test('urgent email intake sends one Twilio alert, persists its SID, and reports 
     TWILIO_FROM_NUMBER: '+15550100111', URGENT_ALERT_PHONE_NUMBER: '+15550100122',
   });
   assert.ok(config);
+  assert.ok(config.to);
   const messages: string[] = [];
   const sendUrgentSms = createTwilioSender(config, async (url, init) => {
     assert.equal(String(url), `https://api.twilio.com/2010-04-01/Accounts/${config.accountSid}/Messages.json`);

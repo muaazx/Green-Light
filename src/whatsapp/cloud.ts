@@ -1,17 +1,20 @@
 import type { WhatsAppSendConfig } from '../config.ts';
 import { DeliveryRejected, type ReviewCard } from '../workflow/workflow.ts';
+import type { ResolveRecipients } from '../recipients.ts';
 
-export function createWhatsAppSender(config: WhatsAppSendConfig, transport = fetch) {
+export function createWhatsAppSender(config: WhatsAppSendConfig, transport = fetch, resolve?: ResolveRecipients) {
   const url = `https://graph.facebook.com/${config.graphVersion}/${config.phoneNumberId}/messages`;
 
   async function sendMessage(message: object): Promise<string> {
+    const to = resolve ? (await resolve()).whatsapp?.slice(1) : config.ownerId;
+    if (!to) throw new DeliveryRejected('WhatsApp recipient is disconnected');
     const response = await transport(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.accessToken}` },
       body: JSON.stringify({
         messaging_product: 'whatsapp',
         recipient_type: 'individual',
-        to: config.ownerId,
+        to,
         ...message,
       }),
       redirect: 'error',

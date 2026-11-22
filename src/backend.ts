@@ -7,6 +7,7 @@ import { createTwilioSender } from './sms/twilio.ts';
 import { createDraftingProvider } from './llm/provider.ts';
 import { supabaseWorkflowRpc } from './supabase.ts';
 import { createWhatsAppSender } from './whatsapp/cloud.ts';
+import { recipientStore } from './recipients.ts';
 import { workflowStore } from './workflow/store.ts';
 import { createWorkflow, type WorkflowIssue, type WorkflowProviders } from './workflow/workflow.ts';
 
@@ -27,14 +28,19 @@ export function createBackend(
   }
 
   const store = workflowStore(supabaseWorkflowRpc(config.supabase, transport));
-  const whatsapp = config.whatsappSend && createWhatsAppSender(config.whatsappSend, transport);
+  const recipients = recipientStore(config.supabase, {
+    whatsapp: config.whatsapp?.ownerId ? '+' + config.whatsapp.ownerId : undefined,
+    sms: config.twilio?.to,
+  }, transport);
+  const whatsapp = config.whatsappSend && createWhatsAppSender(config.whatsappSend, transport, recipients.resolve);
   const gmailDb = config.gmail && gmailDatabase(config.supabase, config.gmail.clientSecret, transport);
   const googleOAuth = config.gmail && gmailDb && createGoogleOAuth(config.gmail, gmailDb.connections, transport);
   const readGoogle = config.gmail && gmailDb && createGoogleConnectionReader(config.gmail, gmailDb.connections, transport);
   const gmail = whatsapp && config.gmail && gmailDb && createGmailProvider(config.gmail, gmailDb, transport, readGoogle);
   const calendar = whatsapp && gmailDb && readGoogle &&
-    createCalendarBrief(config.calendar, readGoogle, gmailDb.claimBrief, whatsapp.sendReceipt, transport);
-  const sms = config.twilio && createTwilioSender(config.twilio, transport);
+    createCalendarBrief(config.calendar, readGoogle, gmailDb.claimBrief, whatsapp.sendReceipt, transport,
+      async () => !!(await recipients.resolve()).whatsapp);
+  const sms = config.twilio && createTwilioSender(config.twilio, transport, recipients.resolve);
   const workflow = createWorkflow(store, { ...whatsapp, ...gmail, sendUrgentSms: sms, ...providers }, reportIssue, createDraftingProvider(config.llm, transport));
   let timer: NodeJS.Timeout | undefined;
   let running = false;
@@ -66,7 +72,7 @@ export function createBackend(
       }
       return result;
     },
-  }, googleOAuth, gmailDb?.connections, calendar && calendar.send);
+  }, googleOAuth, gmailDb?.connections, calendar && calendar.send, recipients);
   if (!whatsapp && !sms && !providers) return server;
   if (!Number.isFinite(pollIntervalMs) || pollIntervalMs < 1000) {
     throw new Error('Greenline polling interval must be at least one second');

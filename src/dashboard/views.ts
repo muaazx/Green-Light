@@ -1,4 +1,5 @@
 import type { loadConfig } from '../config.ts';
+import type { Recipients } from '../recipients.ts';
 
 const styles = `
 :root{color-scheme:light;--ink:#14251d;--muted:#4d6257;--line:#d5e1d9;--accent:#176247;--surface:#fff;--page:#f4f8f5;font:16px/1.5 system-ui,sans-serif}
@@ -43,6 +44,12 @@ const styles = `
 .button { display:inline-flex; align-items:center; justify-content:center; min-height:36px; text-decoration:none; }
 .actions form[data-disconnect] { margin-left:auto; }
 .actions .danger { border-color:transparent; }
+.phone-settings { width:100%; }
+.phone-settings summary { cursor:pointer; color:var(--ink); font-weight:650; font-size:.88rem; padding:8px 0; }
+.phone-form { display:grid; gap:8px; font-size:.85rem; width:100%; }
+.phone-form label { font-weight:650; }
+.phone-form input { width:100%; min-height:44px; border:1px solid #9ca6b6; border-radius:8px; padding:8px 10px; font-size:1rem; }
+.phone-form button { justify-self:start; }
 a:focus-visible { outline:3px solid #348a64; outline-offset:3px; }
 .approval { display:flex; align-items:center; gap:10px; margin:18px 0 30px; padding:12px 16px; font-size:.83rem; color:var(--muted); }
 .approval strong { color:var(--ink); }
@@ -89,6 +96,8 @@ interface DashboardData {
   mailbox?: { email?: string; calendarEmail?: string; unavailable: boolean };
   canConnect: boolean;
   canSendBrief: boolean;
+  canManagePhones: boolean;
+  phones?: Recipients | null;
   csrf: string;
   nonce: string;
   query: { connected?: unknown; disconnected?: unknown; error?: unknown; brief_sent?: unknown };
@@ -96,7 +105,7 @@ interface DashboardData {
 
 function mask(number?: string) { return number ? '•••• ' + escape(number.slice(-4)) : 'Not configured'; }
 
-export function dashboardPage({ config, systemReady, mailbox, canConnect, canSendBrief, csrf, nonce, query }: DashboardData) {
+export function dashboardPage({ config, systemReady, mailbox, canConnect, canSendBrief, canManagePhones, phones, csrf, nonce, query }: DashboardData) {
   const form = (action: string, label: string, style = '', confirm = false) =>
     `<form action="${action}" method="post"${confirm ? ' data-disconnect' : ''}><input type="hidden" name="csrf" value="${csrf}"><button class="button ${style}">${label}</button></form>`;
   const pill = (label: string, type = '') => `<span class="pill ${type}">${label}</span>`;
@@ -113,6 +122,10 @@ export function dashboardPage({ config, systemReady, mailbox, canConnect, canSen
     : query.connected === 'calendar' ? 'Google Calendar connected.'
     : query.disconnected === 'calendar' ? 'Google Calendar disconnected.'
     : query.brief_sent === 'calendar' ? 'Calendar brief sent to WhatsApp.'
+    : query.connected === 'whatsapp' ? 'WhatsApp and urgent SMS numbers saved.'
+    : query.disconnected === 'whatsapp' ? 'WhatsApp and urgent SMS disconnected.'
+    : query.error === 'invalid_whatsapp_phone' ? 'Enter an international phone number starting with +, followed by 8 to 15 digits.'
+    : query.error === 'whatsapp_settings' ? 'Phone settings could not be saved. Try again.'
     : query.error === 'brief' ? 'Calendar brief could not be sent.'
     : query.error === 'calendar_disconnect' ? 'Google Calendar could not be disconnected. Try again.'
     : query.error === 'calendar' ? 'Google Calendar authorization did not complete. Try again.'
@@ -134,8 +147,27 @@ export function dashboardPage({ config, systemReady, mailbox, canConnect, canSen
         : '<a class="button primary" href="/oauth/google/calendar/start">Connect Calendar</a>')
     : '<button class="button" disabled>Connect Calendar</button>';
   const schedule = `${String(config.calendar.hour).padStart(2, '0')}:00 ${escape(config.calendar.timezone)}`;
-  const connectedApps = Number(!!mailbox?.email) + Number(!!mailbox?.calendarEmail) + Number(!!config.whatsappSend);
-  const briefScheduled = !!mailbox?.calendarEmail && canSendBrief;
+  const whatsappActive = !!config.whatsappSend && !!phones?.whatsapp;
+  const smsActive = !!config.twilio && !!phones?.sms;
+  const connectedApps = Number(!!mailbox?.email) + Number(!!mailbox?.calendarEmail) + Number(whatsappActive);
+  const briefScheduled = !!mailbox?.calendarEmail && canSendBrief && whatsappActive;
+  const numberBound = !!phones?.whatsapp || !!phones?.sms;
+  const phoneBadge = phones === null ? pill('Unavailable', 'warn') : whatsappActive && smsActive ? pill('Active', 'good')
+    : whatsappActive || smsActive ? pill(whatsappActive ? 'WhatsApp active' : 'SMS active', 'good')
+    : numberBound ? pill('Provider setup required', 'warn') : pill('Disconnected');
+  const phoneForm = `<form class="phone-form" action="/dashboard/integrations/whatsapp/connect" method="post">
+    <input type="hidden" name="csrf" value="${csrf}">
+    <label for="whatsapp-phone">WhatsApp number</label>
+    <input id="whatsapp-phone" name="whatsapp_phone" type="tel" autocomplete="tel" maxlength="40" placeholder="+33 6 12 34 56 78" required>
+    <label for="sms-phone">Urgent SMS number (optional)</label>
+    <input id="sms-phone" name="sms_phone" type="tel" maxlength="40" placeholder="Same as WhatsApp">
+    <button class="button primary">${numberBound ? 'Update' : 'Connect Number'}</button></form>`;
+  const phoneActions = canManagePhones ? (numberBound
+    ? `<details class="phone-settings"><summary>Change Number</summary>${phoneForm}</details>` +
+      (phones?.whatsapp && config.whatsappDisplayPhone
+        ? `<a class="button" href="https://wa.me/${config.whatsappDisplayPhone.slice(1)}?text=hi" target="_blank" rel="noopener noreferrer">Open WhatsApp &amp; Say Hi</a>` : '') +
+      form('/dashboard/integrations/whatsapp/disconnect', 'Disconnect', 'danger', true)
+    : phoneForm) : '';
   return page('Control Center', `<header class="masthead"><div class="shell top">${brand}<div class="top-actions">
   ${systemReady ? pill('● Assistant active', 'good') : pill('System unavailable', 'warn')}${form('/logout', 'Sign Out')}</div></div></header>
   <main class="shell"><section class="intro"><h1>Your Connected Apps</h1><p>Manage the tools Greenline uses to help you each day.</p></section>
@@ -143,16 +175,16 @@ export function dashboardPage({ config, systemReady, mailbox, canConnect, canSen
   <dl class="summary" aria-label="Integration overview">
     <div><dt>Connected apps</dt><dd>${connectedApps} Active ${connectedApps ? '<span class="indicator" aria-hidden="true">●</span>' : ''}</dd></div>
     <div><dt>Morning schedule</dt><dd>${briefScheduled ? schedule : 'Inactive'}</dd></div>
-    <div><dt>Urgent text alerts</dt><dd>${config.twilio ? 'Turned On' : 'Not Configured'}</dd></div>
+    <div><dt>Urgent text alerts</dt><dd>${smsActive ? 'Turned On' : 'Off'}</dd></div>
   </dl>
   <section class="grid" aria-label="Integrations">
   ${card('Gmail', 'Email & Reply Assistant', '✉', 'mail', gmailBadge, mailbox?.email ? escape(mailbox.email) : 'No mailbox connected', [
     'Automatically polls the Primary Inbox', 'Drafts replies in French and English', 'Sends threaded replies after WhatsApp approval',
   ], gmailActions)}
-  ${card('WhatsApp & Urgent SMS', 'Your Direct Assistant Channel', '•••', '', config.whatsappSend && config.twilio ? pill('Active', 'good') : pill('Setup required', 'warn'),
-    `WhatsApp owner ${mask(config.whatsappSend?.ownerId)} · SMS recipient ${mask(config.twilio?.to)} · SMS sender ${config.twilio?.service ? 'Messaging Service' : mask(config.twilio?.from)}`, [
+  ${card('WhatsApp & Urgent SMS', 'Your Direct Assistant Channel', '•••', '', phoneBadge,
+    numberBound ? `WhatsApp ${mask(phones?.whatsapp)} · Urgent SMS ${mask(phones?.sms)} · Sender ${config.twilio?.service ? 'Messaging Service' : mask(config.twilio?.from)}` : 'No number connected', [
     'Approve, edit, or reject interactive draft cards', 'Revise a draft in two steps over WhatsApp', 'Get Twilio SMS alerts for gas, water, and other urgent leaks',
-  ], pill('Managed by Operator'))}
+  ], phoneActions)}
   ${card('Google Calendar', 'Morning Schedule Brief', '▦', 'calendar', calendarBadge, mailbox?.calendarEmail ? `${escape(mailbox.calendarEmail)} · ${schedule}` : 'No calendar connected', [
     'Daily morning agenda summary on WhatsApp', 'Appointment conflicts and travel buffer detection',
   ], calendarActions)}

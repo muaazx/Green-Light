@@ -43,6 +43,7 @@ test('dashboard Gmail and Calendar controls and signed agenda commands work behi
       case 'gmail.googleapis.com':
         return Response.json({ emailAddress: 'owner@example.test', messages: [] });
       case 'greenlinetest.supabase.co':
+        if (url.pathname.endsWith('/owner_recipients')) return Response.json([]);
         if (init?.method === 'HEAD') return new Response(null, { status: 200 });
         if (url.pathname.endsWith('/greenline_claim_delivery')) return Response.json(null);
         if (url.pathname.endsWith('/greenline_expire_deliveries')) return Response.json([]);

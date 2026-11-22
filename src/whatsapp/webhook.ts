@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { WhatsAppWebhookConfig } from '../config.ts';
 import type { OwnerEvent, OwnerEventResult } from '../workflow/store.ts';
 import { verifyWebhookSignature } from './signature.ts';
+import type { ResolveRecipients } from '../recipients.ts';
 
 const probeActions = ['approve', 'edit', 'reject'] as const;
 type ProbeAction = typeof probeActions[number];
@@ -65,6 +66,7 @@ export async function handleWhatsAppWebhook(
   config: WhatsAppWebhookConfig,
   onProbe: (action: ProbeAction) => void,
   onOwnerEvent?: WhatsAppOwnerHandler,
+  resolve?: ResolveRecipients,
 ): Promise<void> {
   if (req.method === 'GET') {
     const token = Buffer.from(url.searchParams.get('hub.verify_token') ?? '');
@@ -118,14 +120,25 @@ export async function handleWhatsAppWebhook(
     return;
   }
 
+  const inbound = [...readMessages(payload, config.phoneNumberId)];
+  let ownerId = config.ownerId;
+  if (resolve && inbound.some(message => message.phoneMatch)) {
+    try {
+      ownerId = (await resolve()).whatsapp?.slice(1);
+    } catch {
+      log({ signature: 'valid', action: 'recipient_lookup_failed', status: 503 });
+      res.writeHead(503).end();
+      return;
+    }
+  }
   let deferred = false;
   let messages = 0;
   const seen = new Set<string>();
-  for (const { message, phoneMatch } of readMessages(payload, config.phoneNumberId)) {
+  for (const { message, phoneMatch } of inbound) {
     messages++;
     const button = buttonId(message);
     const action = probeActions.find(item => button === `greenline-probe:${item}`);
-    const senderMatch = message.from === config.ownerId;
+    const senderMatch = !!ownerId && message.from === ownerId;
     const text = message.type === 'text' ? record(message.text).body : null;
     const quoted = typeof record(message.context).id === 'string';
     const fields = {

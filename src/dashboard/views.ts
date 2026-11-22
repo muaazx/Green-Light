@@ -13,12 +13,15 @@ const styles = `
   --muted: #64748b;
   --line: #e2e8f0;
   --panel: #f8fafc;
+  --workspace-gutter: clamp(16px, 3vw, 40px);
   --heading: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font: 400 16px/1.5 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
-* { box-sizing: border-box; }
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; max-width: 100%; overflow-x: hidden; }
 [hidden] { display: none !important; }
-body { margin: 0; background: #fff; color: var(--ink); -webkit-font-smoothing: antialiased; }
+body { background: #fff; color: var(--ink); -webkit-font-smoothing: antialiased; }
+.workspace { min-height: 100vh; background: var(--panel); }
 form, p, h1, h2 { margin: 0; }
 input, select, button { font: inherit; }
 button, select { cursor: pointer; }
@@ -26,26 +29,34 @@ button:disabled { cursor: default; color: var(--muted); background: var(--panel)
 :where(a, button, input, select):focus-visible { outline: 2px solid #3a7c67; outline-offset: 2px; }
 h1 { font: 700 1.5rem/1.25 var(--heading); letter-spacing: -.025em; }
 .card h2 { font: 600 1rem/1.3 var(--heading); letter-spacing: -.015em; }
-.shell { width: min(calc(100% - 32px), 1060px); margin-inline: auto; }
-.masthead { border-bottom: 1px solid var(--line); }
-.top, .top-actions, .brand, .card-head, .actions, .phone-buttons { display: flex; align-items: center; gap: 10px; }
+.workspace-shell { width: 100%; max-width: 1440px; margin-inline: auto; padding-inline: var(--workspace-gutter); }
+.workspace-main { padding-block: clamp(20px, 2.5vw, 32px) 48px; }
+.masthead { width: 100%; background: #fff; border-bottom: 1px solid var(--line); }
+.top, .top-actions, .brand, .card-head, .card-heading, .actions, .phone-buttons { display: flex; align-items: center; gap: 10px; }
 .top { justify-content: space-between; min-height: 56px; padding-block: 4px; }
-.brand { font: 700 .94rem/1.25 var(--heading); }
+.workspace .top { padding-block: 14px; }
+.brand { min-width: 0; font: 700 .94rem/1.25 var(--heading); }
+.top-actions { flex-shrink: 0; }
+.top-actions .pill, .top-actions .button { white-space: nowrap; }
+.status-short { display: none; }
 .mark { display: block; flex: 0 0 32px; width: 32px; height: 32px; }
 .mark svg { display: block; width: 100%; height: 100%; }
-.intro { margin: 22px 0 14px; }
+.intro { margin-bottom: 18px; }
 .intro p, .subtitle, .login p { margin-top: 4px; color: var(--muted); font-size: .875rem; line-height: 1.5; }
-.grid, .summary { display: grid; gap: 12px; }
-.grid { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 1fr; padding-bottom: 24px; }
-.summary { grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0 0 14px; }
-.summary > div, .card, .login { border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 2px 8px #0f172a06; }
-.summary > div { background: var(--panel); padding: 14px 18px; min-width: 0; }
+.grid, .summary { display: grid; }
+.grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; grid-auto-rows: 1fr; padding-bottom: 24px; }
+.summary { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin: 0 0 20px; }
+.summary > div, .card, .login { background: #fff; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 1px 3px rgba(15, 23, 42, .04); }
+.summary > div { padding: 14px 18px; min-width: 0; }
 .summary dt { font-size: .75rem; color: var(--muted); font-weight: 600; }
 .summary dd { margin: 2px 0 0; font-size: .875rem; font-weight: 600; overflow-wrap: anywhere; }
 .numeric, .identity { font-variant-numeric: tabular-nums; }
 .indicator { color: #087b56; font-size: .75em; }
-.card { display: flex; flex-direction: column; gap: 10px; padding: 15px 16px; min-width: 0; }
-.card-head .pill { margin-left: auto; text-align: center; flex-shrink: 0; }
+.card { display: flex; flex-direction: column; gap: 12px; padding: 24px; min-width: 0; border-radius: 16px; }
+.card-head { align-items: flex-start; justify-content: space-between; }
+.card-heading { min-width: 0; flex: 1; align-items: flex-start; }
+.card-heading > div { min-width: 0; overflow-wrap: anywhere; }
+.card-head .pill { text-align: center; flex-shrink: 0; max-width: 38%; overflow-wrap: anywhere; }
 .integration-icon {
   width: 44px;
   height: 44px;
@@ -71,7 +82,7 @@ h1 { font: 700 1.5rem/1.25 var(--heading); letter-spacing: -.025em; }
 .pill { display: inline-flex; border-radius: 999px; padding: 3px 8px; font-size: .72rem; font-weight: 600; background: #f1f5f9; color: var(--text); }
 .good { background: #e9f9f1; color: #075a40; }
 .warn { background: #fff4e1; color: #78470a; }
-.button { display: inline-flex; align-items: center; justify-content: center; min-height: 34px; padding: 6px 11px; border: 1px solid var(--line); border-radius: 10px; background: #fff; color: var(--ink); text-decoration: none; font-size: .8125rem; font-weight: 600; }
+.button { display: inline-flex; align-items: center; justify-content: center; min-height: 34px; max-width: 100%; padding: 6px 11px; border: 1px solid var(--line); border-radius: 10px; background: #fff; color: var(--ink); text-decoration: none; font-size: .8125rem; font-weight: 600; }
 .button:hover:not(:disabled) { border-color: #94a3b8; }
 .primary { background: var(--ink); color: #fff; border-color: var(--ink); }
 .danger { color: #9b3131; border-color: transparent; }
@@ -81,9 +92,11 @@ h1 { font: 700 1.5rem/1.25 var(--heading); letter-spacing: -.025em; }
 .phone-form label, .login label { font-weight: 600; color: var(--ink); }
 .phone-form input:not([type=checkbox]), .phone-form select, .login input { width: 100%; min-width: 0; min-height: 40px; background: #fff; color: var(--ink); border: 1px solid #b5c0ce; border-radius: 8px; padding: 7px 10px; font-size: 1rem; }
 .phone-group { display: grid; grid-template-columns: minmax(0, 9rem) minmax(0, 1fr); }
-.phone-group select { border-radius: 8px 0 0 8px; font-size: .8125rem; }
-.phone-group:has(select:not([hidden])) input { border-left: 0; border-radius: 0 8px 8px 0; }
 .phone-group:has(select[hidden]) { grid-template-columns: 1fr; }
+@media (width > 520px) {
+  .phone-group select { border-radius: 8px 0 0 8px; font-size: .8125rem; }
+  .phone-group:has(select:not([hidden])) input { border-left: 0; border-radius: 0 8px 8px 0; }
+}
 .check-line { display: flex; align-items: center; gap: 8px; }
 .check-line input { accent-color: #087b56; margin: 0; }
 .sms-field { display: grid; gap: 4px; }
@@ -93,21 +106,38 @@ h1 { font: 700 1.5rem/1.25 var(--heading); letter-spacing: -.025em; }
 @media (prefers-reduced-motion: reduce) {
   .phone-form[data-edit], .sms-field { animation: none !important; }
 }
-.login { max-width: 400px; margin: clamp(24px, 11vh, 108px) auto; padding: clamp(18px, 5vw, 28px); }
+.login-shell { width: min(calc(100% - 32px), 400px); margin-inline: auto; }
+.login { margin: clamp(24px, 11vh, 108px) auto 16px; padding: clamp(18px, 5vw, 28px); }
 .login h1 { margin-top: 20px; }
 .login form { display: grid; gap: 9px; margin-top: 18px; font-size: .84375rem; }
 .login .flash { margin: 14px 0 0; }
-@media (max-width: 720px) {
-  .grid { grid-template-columns: 1fr; grid-auto-rows: auto; }
-  .button { min-height: 44px; }
-  .top .button { min-height: 42px; }
-  .summary > div { padding: 8px 10px; }
+@media (max-width: 860px) {
+  .grid { grid-template-columns: minmax(0, 1fr); gap: 14px; grid-auto-rows: auto; }
 }
-@media (max-width: 440px) {
-  .summary { grid-template-columns: 1fr; gap: 5px; }
-  .summary > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .summary dd { margin: 0; text-align: right; }
-  .top-actions { gap: 5px; }
+@media (max-width: 768px) {
+  .summary { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .summary > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 16px; }
+  .summary dd { min-width: 0; margin: 0; text-align: right; }
+}
+@media (max-width: 520px) {
+  .workspace .top { padding: 12px 16px; gap: 8px; flex-wrap: nowrap; }
+  .top-actions, .brand { gap: 8px; }
+  .mark { flex-basis: 28px; width: 28px; height: 28px; }
+  .workspace .top .button { padding: 7px 12px; font-size: 13px; }
+  .intro h1 { font-size: 21px; }
+  .intro p { max-width: 100%; overflow-wrap: break-word; }
+  .card { padding: 18px 16px; border-radius: 14px; }
+  .actions { align-items: center; justify-content: space-between; gap: 10px; padding-top: 14px; }
+  .button { min-height: 40px; }
+  .phone-group { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .phone-form .phone-group select, .phone-form .phone-group input {
+    width: 100%; font-size: 16px;
+  }
+  .phone-buttons .primary { width: 100%; }
+}
+@media (width < 420px) {
+  .status-long { display: none; }
+  .status-short { display: inline; }
 }
 .legal-shell { width: min(calc(100% - 32px), 820px); margin-inline: auto; }
 .legal-nav, .legal-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
@@ -123,8 +153,7 @@ h1 { font: 700 1.5rem/1.25 var(--heading); letter-spacing: -.025em; }
 .legal-copy li + li { margin-top: 7px; }
 .legal-copy a { color: #075a40; text-underline-offset: 3px; }
 .legal-links { border-top: 1px solid #e2e8f0; padding: 12px 0 18px; font-size: .75rem; }
-.login-shell .legal-links { max-width: 400px; margin-inline: auto; justify-content: center; }
-.login-shell .login { margin-bottom: 16px; }
+.login-shell .legal-links { justify-content: center; }
 @media (max-width: 440px) {
   .legal-top { flex-wrap: wrap; padding-block: 8px; }
   .legal-copy { padding-top: 22px; }
@@ -135,13 +164,13 @@ function escape(value: string) {
   return value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
 }
 
-function page(title: string, body: string, language: LegalLanguage = 'en') {
+function page(title: string, body: string, language: LegalLanguage = 'en', bodyClass = '') {
   return `<!doctype html><html lang="${language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${title} | Greenline</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=Plus+Jakarta+Sans:wght@600;700&amp;display=swap">
-  <style>${styles}</style></head><body>${body}</body></html>`;
+  <style>${styles}</style></head><body${bodyClass ? ` class="${bodyClass}"` : ''}>${body}</body></html>`;
 }
 
 const brandMark = readFileSync(new URL('../../assets/brand/greenline-mark.svg', import.meta.url), 'utf8');
@@ -177,7 +206,7 @@ export function legalPage(kind: LegalKind, language: LegalLanguage, signedIn: bo
 }
 
 export function loginPage(error?: string) {
-  return page('Sign in', `<div class="shell login-shell"><main class="login">${brand}<h1>Sign in</h1><p>Manage your Greenline connections.</p>
+  return page('Sign in', `<div class="login-shell"><main class="login">${brand}<h1>Sign in</h1><p>Manage your Greenline connections.</p>
   ${error ? `<div class="flash warn" role="alert">${escape(error)}</div>` : ''}
   <form method="post" action="/login"><label for="password">Owner password</label>
   <input id="password" name="password" type="password" autocomplete="current-password" required>
@@ -209,8 +238,8 @@ export function dashboardPage({ config, systemReady, mailbox, canConnect, canSen
   const card = (title: string, subtitle: string, icon: keyof typeof integrationIcons, status: string,
     identity: string, features: string[], actions: string, panel = '') =>
     `<article class="card">
-    <div class="card-head"><span class="integration-icon" aria-hidden="true">${integrationIcons[icon]}</span>
-    <div><h2>${title}</h2><p class="subtitle">${subtitle}</p></div>${status}</div>
+    <div class="card-head"><div class="card-heading"><span class="integration-icon" aria-hidden="true">${integrationIcons[icon]}</span>
+    <div><h2>${title}</h2><p class="subtitle">${subtitle}</p></div></div>${status}</div>
     <p class="identity">${identity}</p>
     <ul class="features">${features.map(feature => `<li>${feature}</li>`).join('')}</ul>
     ${panel}
@@ -290,9 +319,12 @@ export function dashboardPage({ config, systemReady, mailbox, canConnect, canSen
       form('/dashboard/integrations/whatsapp/disconnect', 'Disconnect', 'danger', true) : '';
   const phoneIdentity = phones?.whatsapp ? `Connected to ${mask(phones.whatsapp)}` : 'No WhatsApp number connected';
   const smsIdentity = phones?.sms && phones.sms !== phones.whatsapp ? ` · SMS ${mask(phones.sms)}` : '';
-  return page('Control Center', `<header class="masthead"><div class="shell top">${brand}<div class="top-actions">
-  ${systemReady ? pill('● Assistant active', 'good') : pill('System unavailable', 'warn')}${form('/logout', 'Sign Out')}</div></div></header>
-  <main class="shell"><section class="intro"><h1>Your Connected Apps</h1><p>Manage the tools Greenline uses to help you each day.</p></section>
+  const headerStatus = systemReady
+    ? pill('<span class="status-long">● Assistant active</span><span class="status-short">• Active</span>', 'good')
+    : pill('<span class="status-long">System unavailable</span><span class="status-short">Offline</span>', 'warn');
+  return page('Control Center', `<header class="masthead"><div class="workspace-shell top">${brand}<div class="top-actions">
+  ${headerStatus}${form('/logout', 'Sign Out')}</div></div></header>
+  <main class="workspace-shell workspace-main"><section class="intro"><h1>Your Connected Apps</h1><p>Manage the tools Greenline uses to help you each day.</p></section>
   ${flash ? `<div class="flash ${query.error ? 'warn' : 'good'}" role="status">${flash}</div>` : ''}
   <dl class="summary" aria-label="Integration overview">
     <div><dt>Connected apps</dt><dd>${connectedApps} Active ${connectedApps ? '<span class="indicator" aria-hidden="true">●</span>' : ''}</dd></div>
@@ -313,7 +345,7 @@ export function dashboardPage({ config, systemReady, mailbox, canConnect, canSen
     linkedinActive ? `Connected as ${escape(linkedinProfile.linkedin_member_name)}` : 'No LinkedIn profile connected', [
     'Turn job-site notes or photos into ready-to-post updates', 'Review and approve posts on WhatsApp before publishing',
   ], linkedinActions)}
-  </section></main><div class="shell">${legalLinks()}</div>
+  </section>${legalLinks()}</main>
   <script nonce="${nonce}">
   const flashQuery = new URLSearchParams(window.location.search);
   if (['connected', 'disconnected', 'brief_sent', 'error'].some(key => flashQuery.has(key))) {
@@ -370,5 +402,5 @@ export function dashboardPage({ config, systemReady, mailbox, canConnect, canSen
         change.focus();
       });
     }
-  }</script>`);
+  }</script>`, 'en', 'workspace');
 }

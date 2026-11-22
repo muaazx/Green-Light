@@ -76,11 +76,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
       throw new Error('Invalid GOOGLE_REDIRECT_URI');
     }
   }
+  const appBaseUrl = env.APP_BASE_URL?.trim();
   const linkedin = env.LINKEDIN_CLIENT_ID?.trim() || env.LINKEDIN_CLIENT_SECRET?.trim() ? {
     clientId: required(env, 'LINKEDIN_CLIENT_ID'),
     clientSecret: required(env, 'LINKEDIN_CLIENT_SECRET'),
     redirectUri: env.LINKEDIN_REDIRECT_URI?.trim() || new URL('/oauth/linkedin/callback',
-      env.APP_BASE_URL?.trim() || gmail?.redirectUri || required(env, 'APP_BASE_URL')).href,
+      appBaseUrl || gmail?.redirectUri || required(env, 'APP_BASE_URL')).href,
+    secureStateCookie: appBaseUrl?.startsWith('https://') === true,
   } : undefined;
   if (linkedin) {
     const callback = new URL(linkedin.redirectUri);

@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { PGlite } from '@electric-sql/pglite';
 import { createBackend } from '../src/backend.ts';
 import { loadConfig } from '../src/config.ts';
@@ -58,6 +59,7 @@ test('LinkedIn OAuth and signed WhatsApp drafts, photo uploads, revisions, and p
   const posts: { specificContent: { 'com.linkedin.ugc.ShareContent': { shareMediaCategory: string; shareCommentary: { text: string } } } }[] = [];
   let multimodal = 0;
   let exchanges = 0;
+  let oauthFailure: 'token' | 'userinfo' | undefined;
   let uploadFailed = false;
   const fixtures = ['First installation #HVAC #HeatPump #Lyon', 'Revised installation #HVAC #HeatPump #Lyon',
     'Pompe à chaleur #Chauffage #Installation #Lyon', 'Ventilation #Chauffage #Installation #Lyon',
@@ -74,11 +76,15 @@ test('LinkedIn OAuth and signed WhatsApp drafts, photo uploads, revisions, and p
       assert.equal(body.get('code'), 'fictional-code');
       assert.equal(body.get('redirect_uri'), 'http://localhost:3000/oauth/linkedin/callback');
       exchanges++;
+      if (oauthFailure === 'token') return new Response('private provider details', { status: 400 });
       return Response.json({ access_token: 'fictional-linkedin-token', expires_in: 3600 });
     }
     if (url.hostname === 'api.linkedin.com') {
       assert.equal(headers.get('authorization'), 'Bearer fictional-linkedin-token');
-      if (url.pathname === '/v2/userinfo') return Response.json({ sub: 'fictional-person', name: 'Example & Owner' });
+      if (url.pathname === '/v2/userinfo') {
+        if (oauthFailure === 'userinfo') return new Response('private provider details', { status: 403 });
+        return Response.json({ sub: 'fictional-person', name: 'Example & Owner' });
+      }
       if (url.pathname === '/v2/assets') {
         assert.equal(url.searchParams.get('action'), 'registerUpload');
         return Response.json({ value: { asset: 'urn:li:digitalmediaAsset:fixture',
@@ -178,18 +184,63 @@ test('LinkedIn OAuth and signed WhatsApp drafts, photo uploads, revisions, and p
   const disconnected = await (await get('/dashboard', session)).text();
   assert.match(disconnected, /Connect LinkedIn/);
   const csrf = /name="csrf" value="([^"]+)"/.exec(disconnected)![1];
+  const warnings: unknown[][] = [];
+  const warn = t.mock.method(console, 'warn', (...args: unknown[]) => warnings.push(args));
   const oauth = await get('/oauth/linkedin/start', session);
   const consent = new URL(oauth.headers.get('location')!);
   assert.equal(consent.searchParams.get('scope'), 'openid profile w_member_social');
-  const cookies = session + '; ' + oauth.headers.get('set-cookie')!.split(';')[0];
+  const stateCookie = oauth.headers.get('set-cookie')!;
+  for (const attribute of [/; Path=\/(?:;|$)/, /; Max-Age=600(?:;|$)/, /; HttpOnly/, /; SameSite=Lax/]) {
+    assert.match(stateCookie, attribute);
+  }
+  assert.doesNotMatch(stateCookie, /; Secure/);
+  const secureOAuth = await fetch(base + '/oauth/linkedin/start', {
+    redirect: 'manual', headers: { Cookie: session, 'X-Forwarded-Proto': 'https' },
+  });
+  assert.match(secureOAuth.headers.get('set-cookie')!, /; Secure/);
+  const cookies = session + '; ' + stateCookie.split(';')[0];
   const callback = '/oauth/linkedin/callback?code=fictional-code&state=';
+  const callbackUrl = callback + consent.searchParams.get('state');
+  for (const cancellation of ['user_cancelled_authorize', 'user_cancelled_login']) {
+    const response = await get('/oauth/linkedin/callback?error=' + cancellation, session);
+    assert.equal(response.headers.get('location'), '/dashboard');
+    assert.ok(response.headers.getSetCookie().some(cookie => cookie.includes('Path=/;') && cookie.includes('Expires=')));
+  }
+  assert.equal(warnings.length, 0);
+  assert.equal((await get(callbackUrl, session)).headers.get('location'), '/dashboard?error=linkedin_oauth');
   assert.equal((await get(callback + 'wrong', cookies)).headers.get('location'), '/dashboard?error=linkedin_oauth');
   assert.equal(exchanges, 0);
-  assert.equal((await get(callback + consent.searchParams.get('state'), cookies)).headers.get('location'), '/dashboard?connected=linkedin');
+  for (const stage of ['token', 'userinfo'] as const) {
+    oauthFailure = stage;
+    assert.equal((await get(callbackUrl, cookies)).headers.get('location'), '/dashboard?error=linkedin_oauth');
+  }
+  oauthFailure = undefined;
+  assert.deepEqual(warnings.map(([, details]) => details), [
+    { stage: 'missing_state' }, { stage: 'state_mismatch' },
+    { stage: 'token_exchange_http_400' }, { stage: 'userinfo_http_403' },
+  ]);
+  warn.mock.restore();
+  const callbacks = await Promise.all([get(callbackUrl, cookies), get(callbackUrl, cookies)]);
+  assert.deepEqual(callbacks.map(response => response.headers.get('location')).sort(), ['/dashboard', '/dashboard?connected=linkedin']);
+  assert.equal((await get(callbackUrl, session)).headers.get('location'), '/dashboard');
+  assert.equal((await get(callbackUrl, cookies)).headers.get('location'), '/dashboard');
+  assert.equal(exchanges, 3);
   const stored = (await db.query<{ linkedin_access_token: string }>('select linkedin_access_token from public.linkedin_connection')).rows[0];
   assert.ok(stored.linkedin_access_token);
   assert.notEqual(stored.linkedin_access_token, 'fictional-linkedin-token');
-  assert.match(await (await get('/dashboard', session)).text(), /Connected as Example &amp; Owner/);
+  const staleFlash = await (await get('/dashboard?error=linkedin_oauth', session)).text();
+  assert.match(staleFlash, /Connected as Example &amp; Owner/);
+  assert.doesNotMatch(staleFlash, /LinkedIn could not be updated/);
+  const dashboardScript = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(staleFlash)![1];
+  for (const query of ['', '?section=apps', '?error=linkedin_oauth', '?connected=linkedin', '?disconnected=google', '?brief_sent=calendar']) {
+    const replacements: string[] = [];
+    runInNewContext(dashboardScript, {
+      URLSearchParams,
+      window: { location: { search: query }, history: { replaceState: (_state: object, _title: string, path: string) => replacements.push(path) } },
+      document: { querySelectorAll: () => [], getElementById: () => null },
+    });
+    assert.deepEqual(replacements, ['', '?section=apps'].includes(query) ? [] : ['/dashboard']);
+  }
 
   const waitFor = async (check: () => boolean | Promise<boolean>) => {
     for (let attempt = 0; attempt < 150; attempt++) {

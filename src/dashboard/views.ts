@@ -224,7 +224,7 @@ export function dashboardPage({ config, systemReady, mailbox, canConnect, canSen
     : query.disconnected === 'whatsapp' ? 'WhatsApp and urgent SMS disconnected.'
     : query.connected === 'linkedin' ? 'LinkedIn connected.'
     : query.disconnected === 'linkedin' ? 'LinkedIn disconnected.'
-    : query.error === 'linkedin_oauth' ? 'LinkedIn could not be updated. Try again.'
+    : query.error === 'linkedin_oauth' && !linkedinProfile ? 'LinkedIn could not be updated. Try again.'
     : query.error === 'invalid_whatsapp_phone' ? 'Enter an international phone number starting with +, followed by 8 to 15 digits.'
     : query.error === 'whatsapp_settings' ? 'Phone settings could not be saved. Try again.'
     : query.error === 'brief' ? 'Calendar brief could not be sent.'
@@ -314,7 +314,12 @@ export function dashboardPage({ config, systemReady, mailbox, canConnect, canSen
     'Turn job-site notes or photos into ready-to-post updates', 'Review and approve posts on WhatsApp before publishing',
   ], linkedinActions)}
   </section></main><div class="shell">${legalLinks()}</div>
-  <script nonce="${nonce}">document.querySelectorAll('[data-disconnect]').forEach(function(form){
+  <script nonce="${nonce}">
+  const flashQuery = new URLSearchParams(window.location.search);
+  if (['connected', 'disconnected', 'brief_sent', 'error'].some(key => flashQuery.has(key))) {
+    window.history.replaceState({}, "", "/dashboard");
+  }
+  document.querySelectorAll('[data-disconnect]').forEach(function(form){
     form.addEventListener('submit',function(event){
       if(!window.confirm('Disconnect this integration from Greenline?')) event.preventDefault();
     });

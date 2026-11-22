@@ -4,7 +4,7 @@ import type { loadConfig } from '../config.ts';
 import type { createGoogleOAuth, GmailConnections } from '../email/google-oauth.ts';
 import { supabaseReady } from '../supabase.ts';
 import { normalizePhone, type recipientStore } from '../recipients.ts';
-import type { linkedinOAuth } from '../linkedin/oauth.ts';
+import { LinkedInOAuthError, type linkedinOAuth } from '../linkedin/oauth.ts';
 import { dashboardPage, legalPage, loginPage } from './views.ts';
 
 export type DashboardConnections = Pick<GmailConnections, 'read'> & { remove(calendar?: boolean): Promise<string | null> };
@@ -120,14 +120,23 @@ export function createDashboard(
   });
   const linkedinCookie = 'greenline_linkedin_oauth';
   const linkedinCookiePath = '/oauth/linkedin/callback';
-  const linkedOptions = (req: Request) => ({ ...cookieOptions(req), path: linkedinCookiePath });
+  const linkedOptions = (req: Request) => {
+    const options = cookieOptions(req);
+    return { ...options, secure: options.secure || config.linkedin?.secureStateCookie === true };
+  };
+  const linkedinStateLifetime = 600000;
+  const linkedExchanges = new Map<string, Promise<void>>();
   const linkedFailure = '/dashboard?error=linkedin_oauth';
+  const reportLinkedInFailure = (stage: string) => console.warn('Greenline LinkedIn OAuth failed', { stage });
   app.get('/oauth/linkedin/start', (req, res) => {
-    if (!linkedin) return res.redirect(303, linkedFailure);
+    if (!linkedin) {
+      reportLinkedInFailure('missing_linkedin_config');
+      return res.redirect(303, linkedFailure);
+    }
     const state = randomBytes(24).toString('base64url');
     const payload = state + '.' + Date.now();
     const signature = sign('linkedin-oauth', res.locals.csrf + ':' + payload);
-    res.cookie(linkedinCookie, payload + '.' + signature, { ...linkedOptions(req), maxAge: 600000 });
+    res.cookie(linkedinCookie, payload + '.' + signature, { ...linkedOptions(req), maxAge: linkedinStateLifetime });
     return res.redirect(302, linkedin.authorize(state));
   });
   app.get(linkedinCookiePath, async (req, res) => {
@@ -135,15 +144,38 @@ export function createDashboard(
     const [state, issued, signature, extra] = cookie?.slice(linkedinCookie.length + 1).split('.') ?? [];
     const age = Date.now() - Number(issued);
     const { code, state: returned, error } = req.query;
-    res.clearCookie(linkedinCookie, linkedOptions(req));
-    if (!linkedin || !state || !signature || extra !== undefined || !(age >= 0 && age < 600000) || error || typeof returned !== 'string' ||
-        typeof code !== 'string' || !code || !equal(state, returned) ||
-        !equal(signature, sign('linkedin-oauth', res.locals.csrf + ':' + state + '.' + issued))) return res.redirect(303, linkedFailure);
-    try {
-      await linkedin.callback(code);
-      return res.redirect(303, '/dashboard?connected=linkedin');
-    } catch {
+    const options = linkedOptions(req);
+    res.clearCookie(linkedinCookie, options);
+    // Also clear cookies from flows started before the root path was used.
+    res.clearCookie(linkedinCookie, { ...options, path: linkedinCookiePath });
+    if (error === 'user_cancelled_login' || error === 'user_cancelled_authorize') return res.redirect(303, '/dashboard');
+    const fail = (stage: string) => {
+      reportLinkedInFailure(stage);
       return res.redirect(303, linkedFailure);
+    };
+    if (!linkedin) return fail('missing_linkedin_config');
+    const missingState = async () => {
+      if (await linkedin.profile().catch(() => undefined)) return res.redirect(303, '/dashboard');
+      return fail('missing_state');
+    };
+    if (!cookie) return missingState();
+    if (!state || !signature || extra !== undefined || !(age >= 0) ||
+        typeof returned !== 'string' || !equal(state, returned) ||
+        !equal(signature, sign('linkedin-oauth', res.locals.csrf + ':' + state + '.' + issued))) return fail('state_mismatch');
+    if (age >= linkedinStateLifetime) return missingState();
+    if (error || typeof code !== 'string' || !code) return fail('authorization_response');
+    const existing = linkedExchanges.get(state);
+    const operation = existing ?? linkedin.callback(code);
+    if (!existing) {
+      linkedExchanges.set(state, operation);
+      setTimeout(() => linkedExchanges.delete(state), linkedinStateLifetime - age).unref();
+    }
+    try {
+      await operation;
+      return res.redirect(303, existing ? '/dashboard' : '/dashboard?connected=linkedin');
+    } catch (failure) {
+      linkedExchanges.delete(state);
+      return fail(failure instanceof LinkedInOAuthError ? failure.stage : 'connection_persist');
     }
   });
 

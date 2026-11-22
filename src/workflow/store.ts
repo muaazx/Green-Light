@@ -19,7 +19,7 @@ export type DraftContent = { subject: string; body: string };
 export type Draft = DraftContent & { id: string; version: number; recipient: string };
 export type DeliveryKind = 'draft_review' | 'email_reply' | 'urgent_sms' | 'edit_prompt' | 'owner_receipt';
 export type DeliveryJob = { id: string; startedAt: string; threadId: string; internetMessageId: string | null } & (
-  | { kind: 'urgent_sms'; draft: null }
+  | { kind: 'urgent_sms'; draft: null; inquiry?: { sender: string; subject: string; body: string } }
   | { kind: 'draft_review' | 'email_reply' | 'edit_prompt'; draft: Draft }
   | { kind: 'owner_receipt'; draft: Draft; receiptText: string }
 );

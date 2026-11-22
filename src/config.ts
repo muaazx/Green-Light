@@ -1,4 +1,5 @@
 import { loadLlmConfig } from './llm/provider.ts';
+import { loadTwilioConfig } from './sms/twilio.ts';
 
 export interface WhatsAppWebhookConfig {
   appSecret: string;
@@ -77,6 +78,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     host: env.HOST?.trim() || '127.0.0.1',
     port,
     gmail,
+    twilio: loadTwilioConfig(env),
     llm: loadLlmConfig(env),
     supabase: url && secretKey ? { url, secretKey } : undefined,
     whatsapp,

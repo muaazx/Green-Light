@@ -9,6 +9,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { createApp } from '../src/app.ts';
 import { createBackend } from '../src/backend.ts';
 import { loadConfig } from '../src/config.ts';
+import { createTwilioSender, loadTwilioConfig } from '../src/sms/twilio.ts';
 import { supabaseWorkflowRpc } from '../src/supabase.ts';
 import { workflowStore, type IncomingEmail } from '../src/workflow/store.ts';
 import { DeliveryRejected, createWorkflow, testReviewThreadPrefix, type ReviewCard, type WorkflowIssue } from '../src/workflow/workflow.ts';
@@ -25,7 +26,7 @@ async function localDatabase(t: TestContext) {
   const db = new PGlite();
   t.after(() => db.close());
   await db.exec('create role anon; create role authenticated; create role service_role bypassrls');
-  for (const migration of ['202611190001_demo_foundation', '202611200001_demo_workflows', '202611200002_whatsapp_edit_prompts', '202611210003_whatsapp_owner_receipts']) {
+  for (const migration of ['202611190001_demo_foundation', '202611200001_demo_workflows', '202611200002_whatsapp_edit_prompts', '202611210003_whatsapp_owner_receipts', '202611220001_urgent_sms_context']) {
     const sql = await readFile(new URL(`../supabase/migrations/${migration}.sql`, import.meta.url), 'utf8');
     await db.exec(sql);
   }
@@ -47,6 +48,44 @@ async function localDatabase(t: TestContext) {
   };
   return { db, supabase, transport };
 }
+
+test('urgent email intake sends one Twilio alert, persists its SID, and reports safe API errors', async t => {
+  const { db, supabase, transport } = await localDatabase(t);
+  const sid = 'SM' + '1'.repeat(32);
+  const config = loadTwilioConfig({
+    TWILIO_ACCOUNT_SID: 'AC' + '2'.repeat(32), TWILIO_AUTH_TOKEN: 'fictional-token',
+    TWILIO_FROM_NUMBER: '+15550100111', URGENT_ALERT_PHONE_NUMBER: '+15550100122',
+  });
+  assert.ok(config);
+  const messages: string[] = [];
+  const sendUrgentSms = createTwilioSender(config, async (url, init) => {
+    assert.equal(String(url), `https://api.twilio.com/2010-04-01/Accounts/${config.accountSid}/Messages.json`);
+    assert.equal(init?.method, 'POST');
+    assert.equal(new Headers(init?.headers).get('Authorization'), 'Basic ' + Buffer.from(config.accountSid + ':' + config.token).toString('base64'));
+    const form = new URLSearchParams(String(init?.body));
+    assert.equal(form.get('To'), config.to);
+    assert.equal(form.get('From'), config.from);
+    messages.push(form.get('Body')!);
+    return messages.length === 1 ? Response.json({ sid, status: 'queued' }, { status: 201 })
+      : Response.json({ code: 21608, message: config.to + ' ' + config.token }, { status: 400 });
+  });
+  const issues: WorkflowIssue[] = [];
+  const workflow = createWorkflow(workflowStore(supabaseWorkflowRpc(supabase, transport)), {
+    sendUrgentSms, sendReview: async (_card, id) => 'wamid.' + id,
+  }, issue => issues.push(issue));
+  for (const id of ['first', 'second']) {
+    await workflow.ingest({ ...fixture, id, threadId: id, subject: 'Water leak', body: 'The pipe is leaking.' });
+    await workflow.runCycle();
+  }
+  await workflow.runCycle();
+  assert.equal(messages.length, 2);
+  assert.match(messages[0], /client@example.test.*Possible leak or flooding.*Water leak/);
+  assert.ok(messages[0].length < 320);
+  assert.deepEqual((await db.query("select status, provider_message_id from public.delivery_jobs where kind = 'urgent_sms' order by created_at")).rows,
+    [{ status: 'sent', provider_message_id: sid }, { status: 'failed', provider_message_id: null }]);
+  assert.deepEqual(issues.map(issue => issue.step === 'delivery' && [issue.kind, issue.httpStatus, issue.twilioCode]), [['urgent_sms', 400, 21608]]);
+  assert.ok(!JSON.stringify(issues).includes(config.token) && !JSON.stringify(issues).includes(config.to));
+});
 
 async function setup(t: TestContext, fixtures: IncomingEmail[], rejectSms?: Error, rejectEmail?: Error) {
   const { db, supabase, transport } = await localDatabase(t);

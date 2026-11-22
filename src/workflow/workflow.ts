@@ -1,4 +1,5 @@
 import { gmailRawMessage } from '../email/gmail-message.ts';
+import type { SmsDiagnostics } from '../sms/twilio.ts';
 import { DraftProviderError, stubDrafter, type DraftDiagnostic, type DraftingProvider } from '../llm/provider.ts';
 import { deterministicDraftBody, prepareEmail } from './triage.ts';
 import type {
@@ -20,19 +21,28 @@ export interface WorkflowProviders {
   sendEditPrompt?(text: string, deliveryId: string): Promise<string>;
   sendReceipt?(text: string, deliveryId: string): Promise<string>;
   sendReply?(message: { threadId: string; raw: string; internetMessageId?: string }, deliveryId: string): Promise<string>;
-  sendUrgentSms?(text: string, deliveryId: string): Promise<string>;
+  sendUrgentSms?(text: string, deliveryId: string, report?: (details: SmsDiagnostics) => void): Promise<string>;
 }
 
 export type WorkflowIssue =
   | { step: 'inbox' | 'ingest' | 'queue' }
   | ({ step: 'drafting'; provider: DraftingProvider['name'] } & Partial<DraftDiagnostic>)
-  | { step: 'delivery'; kind: DeliveryKind; id: string; status: 'failed' | 'unknown' };
+  | ({ step: 'delivery'; kind: DeliveryKind; id: string; status: 'failed' | 'unknown' } & Partial<SmsDiagnostics>);
 
 // Use this only when the provider definitively did not accept the request.
 export class DeliveryRejected extends Error {}
 
 const actions: Decision[] = ['approve', 'edit', 'reject'];
 const urgentAlert = 'Urgent email may need immediate attention. Check the Greenline test inbox.';
+function formatUrgentAlert(inquiry: NonNullable<Extract<DeliveryJob, { kind: 'urgent_sms' }>['inquiry']>) {
+  const content = inquiry.subject + ' ' + inquiry.body;
+  const reason = /gas leak|gas smell|fuite de gaz/i.test(content) ? 'Possible gas leak'
+    : /leak|fuite|flood|inondation/i.test(content) ? 'Possible leak or flooding'
+    : /breakdown|panne|broken|stopped working/i.test(content) ? 'Possible equipment breakdown'
+    : 'Inquiry flagged for immediate attention';
+  const concise = (value: string, max: number) => value.replace(/[\s\p{Cc}]+/gu, ' ').trim().slice(0, max);
+  return `Urgent inquiry. Customer: ${concise(inquiry.sender, 125)}. Reason: ${reason}. Subject: ${concise(inquiry.subject, 110) || '(no subject)'}.`;
+}
 export const testReviewThreadPrefix = 'greenline-review-test-';
 
 function reviewCard(draft: Draft): ReviewCard {
@@ -83,7 +93,7 @@ export function createWorkflow(
     return store.ownerEvent({ ...event, body });
   }
 
-  async function deliver(job: DeliveryJob): Promise<string> {
+  async function deliver(job: DeliveryJob, reportSms: (details: SmsDiagnostics) => void): Promise<string> {
     if (job.kind === 'owner_receipt') {
       if (!providers.sendReceipt) throw new DeliveryRejected('WhatsApp receipt provider is disabled');
       return providers.sendReceipt(job.receiptText, job.id);
@@ -97,7 +107,7 @@ export function createWorkflow(
     }
     if (job.kind === 'urgent_sms') {
       if (!providers.sendUrgentSms) throw new DeliveryRejected('Urgent SMS provider is disabled');
-      return providers.sendUrgentSms(urgentAlert, job.id);
+      return providers.sendUrgentSms(job.inquiry ? formatUrgentAlert(job.inquiry) : urgentAlert, job.id, reportSms);
     }
     if (job.kind === 'draft_review') {
       if (!providers.sendReview) throw new DeliveryRejected('WhatsApp review provider is disabled');
@@ -130,8 +140,9 @@ export function createWorkflow(
       if (!job) break;
 
       let result: DeliveryResult;
+      let smsDiagnostics: SmsDiagnostics | undefined;
       try {
-        const providerId = await deliver(job);
+        const providerId = await deliver(job, details => { smsDiagnostics = details; });
         result = providerId?.trim() ? { status: 'sent', providerId } : { status: 'unknown' };
       } catch (error) {
         result = { status: error instanceof DeliveryRejected ? 'failed' : 'unknown' };
@@ -139,7 +150,7 @@ export function createWorkflow(
 
       const recorded = await store.finishDelivery(job.id, result);
       if (result.status !== 'sent' || !recorded) {
-        reportIssue({ step: 'delivery', id: job.id, kind: job.kind, status: recorded && result.status === 'failed' ? 'failed' : 'unknown' });
+        reportIssue({ step: 'delivery', id: job.id, kind: job.kind, status: recorded && result.status === 'failed' ? 'failed' : 'unknown', ...smsDiagnostics });
       }
     }
   }

@@ -75,4 +75,6 @@ The live provider receives a bounded subject and body for classification and ini
 
 Startup connects the workflow to Supabase when its URL and server key are configured. Adding the complete WhatsApp settings activates the review worker. It polls every 30 seconds between cycles. The webhook persists owner actions before acknowledging them and returns a retryable status if persistence fails.
 
-Gmail inbox polling and Gmail and Twilio delivery are disabled in this integration step. If the worker claims a job for a disabled channel, it records a failure without contacting that provider. Use only the Meta sandbox and fictional contacts. Automatic client acknowledgments are disabled until the owner approves exact text and a trigger. Quote and invoice follow-ups, morning briefs, calendar, and LinkedIn publishing and prospecting follow the initial email demo.
+Set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `URGENT_ALERT_PHONE_NUMBER` to enable urgent SMS. Supply `TWILIO_FROM_NUMBER` or `TWILIO_MESSAGING_SERVICE_SID`. When both are set, Greenline uses the Messaging Service. Use E.164 format for phone numbers. Apply the [SMS context migration](supabase/migrations/202611220001_urgent_sms_context.sql) for customer and subject details in the alert.
+
+Greenline records the Twilio message SID when Twilio accepts an SMS. Ambiguous sends remain unresolved to prevent duplicate alerts. Use the Meta sandbox and fictional contacts. Automatic client acknowledgments are disabled until the owner approves exact text and a trigger.

@@ -2,6 +2,7 @@ import { createApp } from './app.ts';
 import type { loadConfig } from './config.ts';
 import { createGmailProvider, gmailDatabase } from './email/gmail.ts';
 import { createGoogleOAuth } from './email/google-oauth.ts';
+import { createTwilioSender } from './sms/twilio.ts';
 import { createDraftingProvider } from './llm/provider.ts';
 import { supabaseWorkflowRpc } from './supabase.ts';
 import { createWhatsAppSender } from './whatsapp/cloud.ts';
@@ -29,7 +30,8 @@ export function createBackend(
   const gmailDb = config.gmail && gmailDatabase(config.supabase, config.gmail.clientSecret, transport);
   const googleOAuth = config.gmail && gmailDb && createGoogleOAuth(config.gmail, gmailDb.connections, transport);
   const gmail = whatsapp && config.gmail && gmailDb && createGmailProvider(config.gmail, gmailDb, transport);
-  const workflow = createWorkflow(store, { ...whatsapp, ...gmail, ...providers }, reportIssue, createDraftingProvider(config.llm, transport));
+  const sms = config.twilio && createTwilioSender(config.twilio, transport);
+  const workflow = createWorkflow(store, { ...whatsapp, ...gmail, sendUrgentSms: sms, ...providers }, reportIssue, createDraftingProvider(config.llm, transport));
   let timer: NodeJS.Timeout | undefined;
   let running = false;
   let polling = false;
@@ -51,7 +53,7 @@ export function createBackend(
       return result;
     },
   }, googleOAuth);
-  if (!whatsapp && !providers) return server;
+  if (!whatsapp && !sms && !providers) return server;
   if (!Number.isFinite(pollIntervalMs) || pollIntervalMs < 1000) {
     throw new Error('Greenline polling interval must be at least one second');
   }

@@ -45,7 +45,8 @@ async function localDatabase(t: TestContext, beforeCleanup?: (db: PGlite) => Pro
     assert.equal(url.origin, supabase.url);
     assert.equal(new Headers(init?.headers).get('apikey'), supabase.secretKey);
     if (init?.method === 'HEAD') return new Response(null, { status: 200 });
-    if (url.pathname.endsWith('/alert_preferences')) return Response.json([]);
+    // These workflow fixtures assert exact outbound messages. The recap runs on the wall clock.
+    if (url.pathname.endsWith('/alert_preferences')) return Response.json([{ eod_recap_enabled: false }]);
     if (url.pathname.endsWith('/alert_notifications_log')) {
       const { alert_key } = JSON.parse(String(init?.body));
       return Response.json((await db.query('insert into public.alert_notifications_log (alert_key) values ($1) on conflict do nothing returning alert_key',

@@ -5,7 +5,7 @@ import type { createGoogleOAuth, GmailConnections } from '../email/google-oauth.
 import { supabaseReady } from '../supabase.ts';
 import { normalizePhone, type recipientStore } from '../recipients.ts';
 import { LinkedInOAuthError, type linkedinOAuth } from '../linkedin/oauth.ts';
-import type { alertStorage } from '../alerts.ts';
+import { AlertStorageError, type alertStorage } from '../alerts.ts';
 import { dashboardPage, legalPage, loginPage } from './views.ts';
 
 export type DashboardConnections = Pick<GmailConnections, 'read'> & { remove(calendar?: boolean): Promise<string | null> };
@@ -194,7 +194,10 @@ export function createDashboard(
     res.redirect(303, '/login');
   });
   app.post('/dashboard/alerts/preferences', async (req, res) => {
-    if (!alerts) return res.redirect(303, '/dashboard?error=alert_preferences');
+    if (!alerts) {
+      console.warn('Quick Desk alert preferences save failed', { reason: 'storage_not_configured' });
+      return res.redirect(303, '/dashboard?error=alert_preferences');
+    }
     try {
       await alerts.save({
         pre_job_alerts_enabled: req.body?.pre_job_alerts_enabled === 'on',
@@ -203,7 +206,10 @@ export function createDashboard(
         urgent_sms_alerts_enabled: req.body?.urgent_sms_alerts_enabled === 'on',
       });
       return res.redirect(303, '/dashboard?connected=alerts');
-    } catch {
+    } catch (failure) {
+      console.warn('Quick Desk alert preferences save failed', failure instanceof AlertStorageError
+        ? { reason: 'supabase_rejected', status: failure.status, code: failure.code }
+        : { reason: 'storage_request_failed' });
       return res.redirect(303, '/dashboard?error=alert_preferences');
     }
   });

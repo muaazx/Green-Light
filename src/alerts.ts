@@ -13,6 +13,17 @@ export type AlertPreferences = typeof alertDefaults;
 export type AlertSnapshot = { pendingEmail: number; pendingLinkedin: number; answered: number; published: number;
   nudgeEmail: number; nudgeLinkedin: number; nudgeSender: string | null };
 
+export class AlertStorageError extends Error {
+  readonly status: number;
+  readonly code?: string;
+
+  constructor(status: number, code: unknown) {
+    super('Supabase rejected the alert storage request');
+    this.status = status;
+    this.code = typeof code === 'string' && /^(?:PGRST\d{3}|[A-Z0-9]{5})$/.test(code) ? code : undefined;
+  }
+}
+
 export function alertStorage(config: SupabaseConfig, transport = fetch) {
   async function request<T>(path: string, method: string, query: Record<string, string>, body?: object, prefer?: string) {
     const url = new URL('/rest/v1/' + path, config.url);
@@ -22,8 +33,13 @@ export function alertStorage(config: SupabaseConfig, transport = fetch) {
       headers: { apikey: config.secretKey, 'Content-Type': 'application/json', ...(prefer ? { Prefer: prefer } : {}) },
       body: body && JSON.stringify(body),
     });
-    if (!response.ok) throw new Error('Quick Desk alert storage request failed');
-    return (response.status === 204 ? undefined : await response.json()) as T;
+    if (!response.ok) {
+      const error = await response.json().catch(() => null);
+      throw new AlertStorageError(response.status, error?.code);
+    }
+    // PostgREST can respond with 201 and an empty body for a minimal upsert.
+    if (response.status === 204 || prefer?.includes('return=minimal')) return undefined as T;
+    return await response.json() as T;
   }
   return {
     async preferences() {

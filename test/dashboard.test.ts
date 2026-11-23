@@ -75,8 +75,10 @@ test('dashboard Gmail and Calendar controls and signed agenda commands work behi
       case 'greenlinetest.supabase.co':
         if (url.pathname.endsWith('/alert_preferences')) {
           if (init?.method === 'POST') {
+            assert.equal(url.searchParams.get('on_conflict'), 'id');
+            assert.equal(new Headers(init.headers).get('prefer'), 'resolution=merge-duplicates,return=minimal');
             alertSettings = { ...alertSettings, ...JSON.parse(String(init.body)) };
-            return new Response(null, { status: 204 });
+            return new Response(null, { status: 201 });
           }
           return Response.json([alertSettings]);
         }
@@ -190,13 +192,29 @@ test('dashboard Gmail and Calendar controls and signed agenda commands work behi
   assert.equal((await get('/oauth/google/calendar/start')).headers.get('location'), '/login');
   const csrf = /name="csrf" value="([^"]+)"/.exec(disconnected)![1];
   assert.match(disconnected, /Pre-Job Reminders \(45 min before\)/);
-  assert.equal((await post('/dashboard/alerts/preferences', {}, session)).status, 403);
-  const saved = await post('/dashboard/alerts/preferences', { csrf, pending_draft_nudges_enabled: 'on' }, session);
-  assert.equal(saved.headers.get('location'), '/dashboard?connected=alerts');
-  assert.equal(alertSettings.pre_job_alerts_enabled, false);
-  assert.equal(alertSettings.eod_recap_enabled, false);
-  assert.equal(alertSettings.urgent_sms_alerts_enabled, false);
-  assert.equal(alertSettings.pending_draft_nudges_enabled, true);
+  const alertPath = '/dashboard/alerts/preferences';
+  assert.match(disconnected, /<form action="\/dashboard\/alerts\/preferences" method="post">/);
+  assert.equal((await post(alertPath, {}, session)).status, 403);
+  for (const expected of [
+    { pre_job_alerts_enabled: false, eod_recap_enabled: false, pending_draft_nudges_enabled: true, urgent_sms_alerts_enabled: false },
+    { pre_job_alerts_enabled: true, eod_recap_enabled: true, pending_draft_nudges_enabled: false, urgent_sms_alerts_enabled: true },
+  ]) {
+    const fields = Object.fromEntries(Object.entries(expected).filter(([, checked]) => checked).map(([name]) => [name, 'on']));
+    const saved = await post(alertPath, { csrf, ...fields }, session);
+    assert.equal(saved.status, 303);
+    assert.equal(saved.headers.get('location'), '/dashboard?connected=alerts');
+    assert.deepEqual(alertSettings, { id: 1, ...expected });
+
+    const success = await get(saved.headers.get('location')!, session);
+    assert.equal(success.status, 200);
+    assert.match(await success.text(), /Alert preferences saved\./);
+    const reload = await get('/dashboard', session);
+    assert.equal(reload.status, 200);
+    const html = await reload.text();
+    for (const [name, checked] of Object.entries(expected)) {
+      assert.ok(html.includes(`<input type="checkbox" name="${name}"${checked ? ' checked' : ''}>`), name);
+    }
+  }
   const start = await post('/dashboard/integrations/google/connect', { csrf }, session);
   const consent = new URL(start.headers.get('location')!);
   assert.equal(consent.hostname, 'accounts.google.com');

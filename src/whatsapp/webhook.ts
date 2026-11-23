@@ -5,6 +5,13 @@ import type { OwnerEvent, OwnerEventResult } from '../workflow/store.ts';
 import { verifyWebhookSignature } from './signature.ts';
 import type { ResolveRecipients } from '../recipients.ts';
 
+import { templateCommand, type TemplateCommand } from './templates.ts';
+
+export type WhatsAppWindowHandlers = {
+  inbound(owner: string, messageId: string, timestamp: unknown): Promise<unknown>;
+  template(owner: string, messageId: string, action: TemplateCommand, context: string | null): Promise<void>;
+};
+
 const probeActions = ['approve', 'edit', 'reject'] as const;
 type ProbeAction = typeof probeActions[number];
 export type WhatsAppOwnerHandler = (event: OwnerEvent) => Promise<OwnerEventResult | 'brief_sent' | 'help_sent' | 'pending_cleared'>;
@@ -74,6 +81,7 @@ export async function handleWhatsAppWebhook(
   onOwnerEvent?: WhatsAppOwnerHandler,
   resolve?: ResolveRecipients,
   onSocialEvent?: WhatsAppSocialHandler,
+  window?: WhatsAppWindowHandlers,
 ): Promise<void> {
   if (req.method === 'GET') {
     const token = Buffer.from(url.searchParams.get('hub.verify_token') ?? '');
@@ -152,7 +160,7 @@ export async function handleWhatsAppWebhook(
       senderId: typeof message.from === 'string' && /^\d{7,15}$/.test(message.from) ? `***${message.from.slice(-4)}` : null,
       senderMatch,
       phoneMatch,
-      eventType: button ? 'interactive.button_reply' : typeof text === 'string' ? 'text.body'
+      eventType: message.type === 'button' ? 'button' : button ? 'interactive.button_reply' : typeof text === 'string' ? 'text.body'
         : typeof message.type === 'string' && socialMedia.includes(message.type) ? message.type : 'unsupported',
       buttonId: button && (action || draftButton.test(button) || postButton.test(button)) ? button : undefined,
       textLength: typeof text === 'string' ? text.length : undefined,
@@ -161,6 +169,24 @@ export async function handleWhatsAppWebhook(
     if (!senderMatch || !phoneMatch) {
       log({ ...fields, action: 'ignored_sender' });
       continue;
+    }
+    if (window && ownerId && typeof message.id === 'string' && message.id && !seen.has(message.id)) {
+      try {
+        await window.inbound(ownerId, message.id, message.timestamp);
+        if (message.type === 'button') {
+          const quickReply = record(message.button);
+          const command = templateCommand(quickReply.payload, quickReply.text);
+          const context = record(message.context).id;
+          if (command) await window.template(ownerId, message.id, command, typeof context === 'string' ? context : null);
+          seen.add(message.id);
+          log({ ...fields, action: command ?? 'ignored_template_button' });
+          continue;
+        }
+      } catch {
+        log({ ...fields, action: 'window_persistence_error', status: 503 });
+        res.writeHead(503).end();
+        return;
+      }
     }
     if (action) {
       onProbe(action);

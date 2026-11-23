@@ -1,3 +1,4 @@
+import type { UtilityNotice } from '../whatsapp/templates.ts';
 import { gmailRawMessage } from '../email/gmail-message.ts';
 import type { SmsDiagnostics } from '../sms/twilio.ts';
 import { DraftProviderError, stubDrafter, type DraftDiagnostic, type DraftingProvider } from '../llm/provider.ts';
@@ -19,10 +20,11 @@ export interface WorkflowProviders {
   readInbox?(): Promise<IncomingEmail[]>;
   markRead?(id: string): Promise<void>;
   mailboxAddress?: string;
-  sendReview?(card: ReviewCard, deliveryId: string): Promise<string>;
+  sendReview?(card: ReviewCard, deliveryId: string, notice?: UtilityNotice): Promise<string>;
   sendEditPrompt?(text: string, deliveryId: string): Promise<string>;
   sendReceipt?(text: string, deliveryId: string): Promise<string>;
   sendReply?(message: { threadId: string; raw: string; internetMessageId?: string }, deliveryId: string): Promise<string>;
+  sendUrgentWhatsApp?(text: string, notice: UtilityNotice): Promise<string>;
   sendUrgentSms?(text: string, deliveryId: string, report?: (details: SmsDiagnostics) => void): Promise<string>;
 }
 
@@ -150,15 +152,30 @@ export function createWorkflow(
       );
     }
     if (job.kind === 'urgent_sms') {
-      if (!providers.sendUrgentSms) throw new DeliveryRejected('Urgent SMS provider is disabled');
       const inquiry = job.inquiry;
-      return providers.sendUrgentSms(copy.urgentSms(inquiry ? displayName(inquiry.sender, inquiry.senderLabel) : 'Gmail',
-        inquiry ? urgentReason(inquiry, ownerLanguage === 'fr') : ownerLanguage === 'fr' ? 'Un email urgent attend votre attention' : 'An urgent email needs your attention',
-        inquiry?.hasReview === true), job.id, reportSms);
+      const french = ownerLanguage === 'fr';
+      const sender = inquiry ? displayName(inquiry.sender, inquiry.senderLabel) : 'Gmail';
+      const reason = inquiry ? urgentReason(inquiry, french) : french ? 'Un email urgent attend votre attention' : 'An urgent email needs your attention';
+      const sms = providers.sendUrgentSms?.(copy.urgentSms(sender, reason, inquiry?.hasReview === true), job.id, reportSms);
+      const notice = inquiry && !inquiry.hasReview && providers.sendUrgentWhatsApp?.(
+        [reason, inquiry.sender, inquiry.subject].join('\n'), {
+          kind: 'urgent', params: [sender, french ? 'Urgence' : 'Urgent', reason], inquiryJobId: job.id,
+        });
+      const [smsResult, whatsappResult] = await Promise.allSettled([sms, notice]);
+      if (whatsappResult.status === 'rejected') console.warn('Greenline urgent WhatsApp alert could not be delivered');
+      if (!sms) throw new DeliveryRejected('Urgent SMS provider is disabled');
+      if (smsResult.status === 'rejected') throw smsResult.reason;
+      return smsResult.value!;
     }
     if (job.kind === 'draft_review') {
       if (!providers.sendReview) throw new DeliveryRejected('WhatsApp review provider is disabled');
-      return providers.sendReview(reviewCard(job.draft, copy), job.id);
+      const draft = job.draft;
+      const urgent = draft.category === 'urgent';
+      return providers.sendReview(reviewCard(draft, copy), job.id, {
+        kind: urgent ? 'urgent' : 'email', draftId: draft.id,
+        params: [displayName(draft.recipient, draft.senderLabel), urgent ? (ownerLanguage === 'fr' ? 'Urgence' : 'Urgent') : draft.subject,
+          draft.summary || draft.subject],
+      });
     }
     if (job.threadId.startsWith(testReviewThreadPrefix) || !providers.sendReply || !providers.mailboxAddress) {
       throw new DeliveryRejected('Client email delivery is disabled for this job');

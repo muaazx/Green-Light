@@ -95,13 +95,13 @@ export function linkedinWorkflow(
         const kind = job.media_mime_type?.startsWith('audio/') ? 'audio' : job.media_type;
         const preview = copy.linkedin(kind, job.post_text ?? '', copy.attachment(kind));
         const reference = job.version.slice(0, 8);
-        if (preview.length > 1000) await send(`${reference}\n${preview}`);
-        const card = await whatsapp.sendCardToOwner({
+        const card = await whatsapp.sendPendingCard({
           text: preview.length > 1000 ? copy.previewReference(reference) : preview,
           buttons: ['Publish', 'Edit', 'Reject'].map(title => ({
             id: `greenline-post:${job.version}:${title.toLowerCase()}`, title,
           })),
-        }, job.owner_phone);
+        }, job.owner_phone, { kind: 'pending', params: ['1', 'LinkedIn'] },
+        preview.length > 1000 ? `${reference}\n${preview}` : undefined);
         await store.finish(job, { card_id: card });
         return;
       }

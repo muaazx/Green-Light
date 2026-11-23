@@ -1,3 +1,4 @@
+import type { UtilityNotice } from './whatsapp/templates.ts';
 import { createHash } from 'node:crypto';
 import { analyzeSchedule, calendarDay, type GoogleCalendarEvent } from './calendar.ts';
 import { messages, type MessageLanguage } from './messages.ts';
@@ -51,7 +52,7 @@ export function alertStorage(config: SupabaseConfig, transport = fetch) {
 }
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
-type Send = (text: string) => Promise<unknown>;
+type Send = (text: string, notice?: UtilityNotice) => Promise<unknown>;
 type AlertDependencies = {
   store: Pick<ReturnType<typeof alertStorage>, 'claim' | 'preferences' | 'snapshot'>;
   owner: () => Promise<string | undefined>;
@@ -68,9 +69,9 @@ export function createOperationsAlerts(config: { timezone: string; language: Mes
     timeZone: config.timezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   });
   let recapDay: string | undefined;
-  async function sendOnce(key: string, text: string) {
+  async function sendOnce(key: string, text: string, notice?: UtilityNotice) {
     if (!deps.whatsapp || !await deps.store.claim(key)) return false;
-    await deps.whatsapp(text).catch(() => console.warn('Greenline operations alert could not be delivered'));
+    await deps.whatsapp(text, notice).catch(() => console.warn('Greenline operations alert could not be delivered'));
     return true;
   }
   async function health(integration: string, generation: string) {
@@ -80,7 +81,10 @@ export function createOperationsAlerts(config: { timezone: string; language: Mes
     if (!await deps.store.claim('health:' + integration + ':' + digest(generation))) return;
     if (deps.whatsapp) {
       try {
-        await deps.whatsapp(copy.reconnect(integration, config.dashboard));
+        await deps.whatsapp(copy.reconnect(integration, config.dashboard), {
+          kind: 'connection', params: [integration, config.language === 'fr'
+            ? 'Connexion à renouveler · ' + config.dashboard : 'Reconnect this account · ' + config.dashboard],
+        });
         return;
       } catch (error) {
         // An ambiguous provider response may already have delivered the WhatsApp alert.
@@ -102,8 +106,11 @@ export function createOperationsAlerts(config: { timezone: string; language: Mes
     for (const event of timed) {
       if (event.start <= start || event.start > end) continue;
       const key = 'pre-job:' + digest(JSON.stringify([event.id ?? event.title, event.start]));
-      await sendOnce(key, copy.job(Math.ceil((event.start - start) / 60000), event.title,
-        clock.format(event.start) + '–' + clock.format(event.end), event.location, alerts.some(alert => alert.to === event)));
+      const minutes = Math.ceil((event.start - start) / 60000);
+      await sendOnce(key, copy.job(minutes, event.title,
+        clock.format(event.start) + '–' + clock.format(event.end), event.location, alerts.some(alert => alert.to === event)), {
+        kind: 'job', params: [String(minutes), event.title, event.location || (config.language === 'fr' ? 'À confirmer' : 'To be confirmed')],
+      });
     }
   }
   async function pending(now = new Date()) {
@@ -129,15 +136,19 @@ export function createOperationsAlerts(config: { timezone: string; language: Mes
     if (preferences.pending_draft_nudges_enabled && snapshot.nudgeEmail + snapshot.nudgeLinkedin > 0) {
       const alert = snapshot.nudgeEmail + snapshot.nudgeLinkedin === 1 ? copy.nudge(snapshot.nudgeSender ?? undefined)
         : copy.nudgeBatch(snapshot.nudgeEmail, snapshot.nudgeLinkedin);
-      await sendOnce('pending_nudge_batch:' + day.date, alert);
+      await sendOnce('pending_nudge_batch:' + day.date, alert, {
+        kind: 'pending', params: [String(snapshot.nudgeEmail + snapshot.nudgeLinkedin),
+          snapshot.nudgeSender || copy.pending(snapshot.nudgeEmail, snapshot.nudgeLinkedin)],
+      });
     }
     if (recapDue) {
       const tomorrow = calendarDay(new Date(Date.parse(day.timeMax) + 1000), config.timezone);
       const events = await deps.calendar?.(tomorrow.timeMin, tomorrow.timeMax).catch(() => null);
       const first = analyzeSchedule(events ?? [], 20).timed.find(event => event.start >= Date.parse(tomorrow.timeMin));
-      await sendOnce('recap:' + day.date, copy.recap(snapshot.answered, snapshot.published,
+      const recap = copy.recap(snapshot.answered, snapshot.published,
         copy.pending(snapshot.pendingEmail, snapshot.pendingLinkedin),
-        events == null ? null : first && `${clock.format(first.start)} · ${first.title}`));
+        events == null ? null : first && `${clock.format(first.start)} · ${first.title}`);
+      await sendOnce('recap:' + day.date, recap, { kind: 'schedule', params: [day.date, recap] });
       recapDay = day.date;
     }
   }

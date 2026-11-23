@@ -240,6 +240,8 @@ test('LinkedIn OAuth and signed WhatsApp drafts, photo uploads, revisions, and p
     }
     if (method === 'HEAD') return new Response(null, { status: 200 });
     const table = url.pathname.split('/').at(-1);
+    if (url.pathname.endsWith('/greenline_whatsapp_inbound')) return Response.json(true);
+    if (url.pathname.endsWith('/greenline_whatsapp_window')) return Response.json(new Date().toISOString());
     if (table === 'owner_recipients' || table === 'alert_preferences' || table === 'greenline_expire_deliveries') return Response.json([]);
     if (table === 'greenline_alert_snapshot') return Response.json({ pendingEmail: 0, pendingLinkedin: 0, answered: 0, published: 0, nudges: [] });
     if (table === 'greenline_claim_delivery') return Response.json(null);

@@ -1,6 +1,7 @@
 import { loadGeminiConfig, loadLlmConfig } from './llm/provider.ts';
 import { loadTwilioConfig } from './sms/twilio.ts';
 import { loadCalendarConfig } from './calendar.ts';
+import { utilityTemplateNames } from './whatsapp/templates.ts';
 import { normalizePhone } from './recipients.ts';
 
 export interface WhatsAppWebhookConfig {
@@ -15,6 +16,8 @@ export interface WhatsAppSendConfig {
   ownerId?: string;
   accessToken: string;
   graphVersion: string;
+  templateLanguage?: string;
+  templates?: Partial<Record<keyof typeof utilityTemplateNames, string>>;
 }
 
 export function required(env: NodeJS.ProcessEnv, key: string): string {
@@ -36,7 +39,9 @@ export function whatsappIds(env: NodeJS.ProcessEnv) {
 export function loadWhatsAppSendConfig(env: NodeJS.ProcessEnv): WhatsAppSendConfig {
   const graphVersion = env.META_GRAPH_VERSION?.trim() || 'v23.0';
   if (!/^v\d+\.\d+$/.test(graphVersion)) throw new Error('META_GRAPH_VERSION must look like v23.0');
-  return { ...whatsappIds(env), graphVersion, accessToken: required(env, 'WHATSAPP_ACCESS_TOKEN') };
+  const templates = Object.fromEntries(Object.keys(utilityTemplateNames).map(kind =>
+    [kind, env['WHATSAPP_TEMPLATE_' + kind.toUpperCase()]?.trim() || undefined]));
+  return { ...whatsappIds(env), graphVersion, templates, templateLanguage: env.WHATSAPP_TEMPLATE_LANGUAGE?.trim() || 'fr', accessToken: required(env, 'WHATSAPP_ACCESS_TOKEN') };
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env) {

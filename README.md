@@ -46,6 +46,23 @@ Run `node --test test/workflow.test.ts` for the full simulated demo. It exercise
 
    Filter Render Logs for `whatsapp.webhook`. Each delivery logs the signature result and request ID. Message entries show the masked sender, match result, event type, recognized Greenline button ID or text length, and action such as `awaiting_edit` or `revision_queued`. Logs omit tokens, signatures, full phone numbers, and message text.
 
+## WhatsApp Utility templates
+
+Apply [the WhatsApp template migration](supabase/migrations/202611230003_whatsapp_templates.sql) before deploying the worker. The recipient's most recent signed WhatsApp message opens the free-form window for 23 hours and 50 minutes. Outside this window, or after Meta rejects a rich message with code 131047, the worker sends the corresponding approved Utility template. A delayed duplicate webhook does not reopen the window.
+
+Create the templates on the WhatsApp Business Account that owns the sending number. The names below and the default locale (`fr`) can be overridden with the matching variables in `.env.example`. Configure the body variables in this order and use Meta **Quick Reply** buttons for the listed actions.
+
+| Template | Positional body variables | Quick Reply labels |
+| --- | --- | --- |
+| `greenline_new_email` | Sender, subject, summary | Voir le brouillon, Ignorer |
+| `greenline_urgent_alert` | Sender, urgency label, summary | Voir l’urgence |
+| `greenline_schedule_brief` | Date, summary | Voir l’agenda |
+| `greenline_job_reminder` | Minutes, title, location | OK, bien reçu |
+| `greenline_pending_reminder` | Count, short preview | Voir les brouillons, Tout ignorer |
+| `greenline_connection_alert` | Integration, reconnection reason/link | — |
+
+A template button opens a fresh reply window and may bring back the review card. Email delivery and LinkedIn publication still require approval on the corresponding interactive card. Use fictional customer details and the allowlisted sandbox recipient when testing. A sandbox or sender without the approved templates can reject closed-window sends.
+
 ## Gmail connection
 
 Open `/dashboard` and sign in with `GMAIL_OWNER_PASSWORD`. The dashboard uses an eight-hour session cookie and exposes Gmail Connect, Reconnect, and Disconnect controls. Apply the Supabase migrations in order. Disconnect disables the selected integration and clears and revokes the shared credentials when neither Gmail nor Calendar is connected.

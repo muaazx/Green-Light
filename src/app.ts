@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import type { loadConfig } from './config.ts';
 import { supabaseReady } from './supabase.ts';
-import { handleWhatsAppWebhook, type WhatsAppOwnerHandler, type WhatsAppSocialHandler } from './whatsapp/webhook.ts';
+import { handleWhatsAppWebhook, type WhatsAppOwnerHandler, type WhatsAppSocialHandler, type WhatsAppWindowHandlers } from './whatsapp/webhook.ts';
 import type { linkedinOAuth } from './linkedin/oauth.ts';
 import type { alertStorage } from './alerts.ts';
 import type { createGoogleOAuth } from './email/google-oauth.ts';
@@ -12,7 +12,7 @@ export function createApp(
   config: ReturnType<typeof loadConfig>,
   transport = fetch,
   onProbe = (action: string) => console.log(`WhatsApp sandbox tap received: ${action}`),
-  workflow?: { handleOwnerEvent: WhatsAppOwnerHandler; handleSocialEvent?: WhatsAppSocialHandler },
+  workflow?: { handleOwnerEvent: WhatsAppOwnerHandler; handleSocialEvent?: WhatsAppSocialHandler; whatsappWindow?: WhatsAppWindowHandlers },
   googleOAuth?: ReturnType<typeof createGoogleOAuth>,
   connections?: DashboardConnections,
   sendBrief?: () => Promise<boolean>,
@@ -47,7 +47,7 @@ export function createApp(
         return;
       }
       if (url.pathname === '/webhooks/whatsapp' && config.whatsapp) {
-        await handleWhatsAppWebhook(req, res, url, config.whatsapp, onProbe, workflow?.handleOwnerEvent, recipients?.resolve, workflow?.handleSocialEvent);
+        await handleWhatsAppWebhook(req, res, url, config.whatsapp, onProbe, workflow?.handleOwnerEvent, recipients?.resolve, workflow?.handleSocialEvent, workflow?.whatsappWindow);
         return;
       }
       res.writeHead(404).end();

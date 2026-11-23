@@ -7,6 +7,7 @@ import { createTwilioSender } from './sms/twilio.ts';
 import { createDraftingProvider } from './llm/provider.ts';
 import { createGmailClassifier, createGmailReviser } from './llm/gmail-intent.ts';
 import { supabaseWorkflowRpc } from './supabase.ts';
+import { whatsappWindowStore } from './whatsapp/templates.ts';
 import { createWhatsAppSender } from './whatsapp/cloud.ts';
 import { recipientStore } from './recipients.ts';
 import { workflowStore } from './workflow/store.ts';
@@ -39,7 +40,8 @@ export function createBackend(
     whatsapp: config.whatsapp?.ownerId ? '+' + config.whatsapp.ownerId : undefined,
     sms: config.twilio?.to,
   }, transport);
-  const whatsapp = config.whatsappSend && createWhatsAppSender(config.whatsappSend, transport, recipients.resolve);
+  const whatsappState = whatsappWindowStore(config.supabase, transport);
+  const whatsapp = config.whatsappSend && createWhatsAppSender(config.whatsappSend, transport, recipients.resolve, whatsappState);
   const gmailDb = config.gmail && gmailDatabase(config.supabase, config.gmail.clientSecret, transport);
   const googleOAuth = config.gmail && gmailDb && createGoogleOAuth(config.gmail, gmailDb.connections, transport);
   const googleReader = config.gmail && gmailDb && createGoogleConnectionReader(config.gmail, gmailDb.connections, transport);
@@ -53,7 +55,7 @@ export function createBackend(
   const alerts = createOperationsAlerts({ timezone: config.calendar.timezone, language: ownerLanguage, dashboard }, {
     store: prefs, owner: async () => (await recipients.resolve()).whatsapp?.slice(1),
     calendar: (start, end) => calendarReader?.(start, end) ?? Promise.resolve(null),
-    whatsapp: whatsapp && whatsapp.sendReceipt, sms: sms && (text => sms(text, 'operations-alert')),
+    whatsapp: whatsapp && whatsapp.sendUtility, sms: sms && (text => sms(text, 'operations-alert')),
     linkedin: linkedDb && linkedDb.profile,
   });
   const readGoogle = googleReader && gmailDb && (async (...args: Parameters<typeof googleReader>) => {
@@ -74,7 +76,7 @@ export function createBackend(
   const calendarReader = readGoogle && createCalendarReader(config.calendar.timezone, readGoogle, transport);
   const gmail = whatsapp && config.gmail && gmailDb && createGmailProvider(config.gmail, gmailDb, transport, readGoogle);
   const calendar = whatsapp && gmailDb && readGoogle &&
-    createCalendarBrief(config.calendar, readGoogle, gmailDb.claimBrief, whatsapp.sendReceipt, transport,
+    createCalendarBrief(config.calendar, readGoogle, gmailDb.claimBrief, whatsapp.sendUtility, transport,
       async () => !!(await recipients.resolve()).whatsapp, alerts.pending);
   const linkedOAuth = config.linkedin && linkedDb && linkedinOAuth(config.linkedin, linkedDb, transport);
   const social = linkedDb && config.linkedin && config.linkedinGemini && config.whatsappSend && whatsapp &&
@@ -94,7 +96,7 @@ export function createBackend(
     if (!(await prefs.preferences()).urgent_sms_alerts_enabled) throw new DeliveryRejected('Urgent SMS disabled by the owner');
     return sms(...args);
   });
-  const workflow = createWorkflow(store, { ...whatsapp, ...gmail, sendUrgentSms, ...providers }, reportIssue,
+  const workflow = createWorkflow(store, { ...whatsapp, ...gmail, sendUrgentSms, sendUrgentWhatsApp: whatsapp && whatsapp.sendUtility, ...providers }, reportIssue,
     createDraftingProvider(config.llm, transport), gmailTriage, ownerLanguage);
   let timer: NodeJS.Timeout | undefined;
   let running = false;
@@ -124,6 +126,39 @@ export function createBackend(
   const isClear = (text: string | undefined) => /^(?:clear|vider|tout\s+ignorer)$/iu.test(text?.trim() ?? '');
 
   const server = createApp(config, transport, undefined, {
+    whatsappWindow: {
+      inbound: whatsappState.touch,
+      async template(owner, id, action, context) {
+        if (!whatsapp) return;
+        const result = await whatsappState.command(owner, id, action, context);
+        let text: string | undefined;
+        switch (result.status) {
+          case 'agenda':
+            if (await calendar?.send(new Date(), 'template:' + id)) return;
+            text = "ℹ️ L’agenda Google n’est pas disponible.";
+            break;
+          case 'queued':
+            if (running) {
+              wakeRequested = true;
+              if (!polling) schedulePoll();
+            }
+            if (result.remaining) text = `ℹ️ ${result.remaining} autre(s) brouillon(s) restent en attente.`;
+            break;
+          case 'empty':
+            text = action === 'urgent' ? "ℹ️ Aucun e-mail urgent n'est actuellement en attente."
+              : "ℹ️ Aucun brouillon d'e-mail n'est actuellement en attente.";
+            break;
+          case 'inquiry':
+            text = ['🚨 *E-mail urgent*', result.sender, result.subject, result.summary].filter(Boolean).join('\n').slice(0, 4000);
+            break;
+          case 'dismissed_one': text = '🗑️ Brouillon ignoré.'; break;
+          case 'dismissed': text = messages('fr').pendingCleared(result.count ?? 0); break;
+          case 'ack': text = '👍 Parfait, bonne intervention !'; break;
+        }
+        if (text) await whatsapp.sendTextToOwner(text, owner).catch(() =>
+          console.warn('Greenline could not send a WhatsApp template command response', { action }));
+      },
+    },
     handleSocialEvent: social && (async event => {
       if (event.action === 'text' && isClear(event.text) && await clearPending(event.messageId, event.owner)) {
         return 'recorded';

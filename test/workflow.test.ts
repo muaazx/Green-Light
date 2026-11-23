@@ -31,12 +31,13 @@ async function localDatabase(t: TestContext, beforeCleanup?: (db: PGlite) => Pro
   for (const migration of ['202611190001_demo_foundation', '202611200001_demo_workflows', '202611200002_whatsapp_edit_prompts',
     '202611210001_gmail_connection', '202611210002_gmail_poll_window', '202611210003_whatsapp_owner_receipts',
     '202611220001_urgent_sms_context', '202611220004_owner_recipients', '202611220005_linkedin',
-    '202611220006_gmail_intent', '202611220007_linkedin_media', '202611230001_operations_alerts', '202611230002_pending_draft_cleanup']) {
+    '202611220006_gmail_intent', '202611220007_linkedin_media', '202611230001_operations_alerts', '202611230002_pending_draft_cleanup', '202611230003_whatsapp_templates']) {
     const sql = await readFile(new URL(`../supabase/migrations/${migration}.sql`, import.meta.url), 'utf8');
     if (migration === '202611230002_pending_draft_cleanup') await beforeCleanup?.(db);
     await db.exec(sql);
   }
   await db.exec('set role service_role');
+  await db.query("select public.greenline_whatsapp_inbound($1, 'fixture-window', now())", [ownerNumber]);
 
   const supabase = { url: 'https://greenlinetest.supabase.co', secretKey: 'sb_secret_fictional' };
   const transport: typeof fetch = async (input, init) => {
@@ -414,8 +415,9 @@ async function setup(t: TestContext, fixtures: IncomingEmail[], rejectSms?: Erro
   return { db, workflow, sent, prompts, replies, receipts, order, issues, tap, revision };
 }
 
-test('Cloud API sends one edit prompt and an updated draft after an unquoted owner reply', async t => {
+test('Expired WhatsApp window sends a utility template, then Quick Reply opens the edit and approved delivery flow', async t => {
   const { db, supabase, transport: sqlTransport } = await localDatabase(t);
+  await db.query("select public.greenline_whatsapp_expire($1, public.greenline_whatsapp_window($1))", [ownerNumber]);
   const config = loadConfig({
     SUPABASE_URL: supabase.url, SUPABASE_SECRET_KEY: supabase.secretKey,
     META_APP_SECRET: appSecret, WHATSAPP_VERIFY_TOKEN: 'fictional-verify',
@@ -426,6 +428,8 @@ test('Cloud API sends one edit prompt and an updated draft after an unquoted own
   const calls: string[] = [];
   const outboundId = 'wamid.greenline-demo-1';
   const prompts: string[] = [];
+  const templates: string[] = [];
+  const sentReplies: string[] = [];
   const logs: string[] = [];
   t.mock.method(console, 'log', (message: string) => logs.push(message));
   const cards: { body: { text: string }; action: { buttons: { type: string; reply: { id: string; title: string } }[] } }[] = [];
@@ -434,15 +438,20 @@ test('Cloud API sends one edit prompt and an updated draft after an unquoted own
     calls.push(url.pathname.split('/').at(-1)!);
     if (url.origin === supabase.url) return sqlTransport(input, init);
 
-    assert.equal(String(url), 'https://graph.facebook.com/v23.0/123456/messages');
     assert.equal(init?.method, 'POST');
     assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer fictional-cloud-token');
     const payload = JSON.parse(String(init?.body));
     assert.equal(payload.messaging_product, 'whatsapp');
     assert.equal(payload.to, ownerNumber);
+    assert.equal(String(url), payload.type === 'template'
+      ? 'https://graph.facebook.com/v21.0/123456/messages' : 'https://graph.facebook.com/v23.0/123456/messages');
+    if (payload.type === 'template') {
+      templates.push(payload.template.name);
+      return Response.json({ messages: [{ id: 'wamid.utility' }] });
+    }
     if (payload.type === 'text') {
       prompts.push(payload.text.body);
-      return Response.json({ messages: [{ id: 'wamid.greenline-edit-prompt' }] });
+      return Response.json({ messages: [{ id: prompts.length === 1 ? 'wamid.greenline-edit-prompt' : 'wamid.receipt-' + prompts.length }] });
     }
     assert.equal(payload.type, 'interactive');
     assert.equal(payload.interactive.type, 'button');
@@ -450,10 +459,13 @@ test('Cloud API sends one edit prompt and an updated draft after an unquoted own
     return Response.json({ messages: [{ id: `wamid.greenline-demo-${cards.length}` }] });
   };
   const staging = createWorkflow(workflowStore(supabaseWorkflowRpc(supabase, transport)), {});
-  const threadId = testReviewThreadPrefix + 'fixture';
+  const threadId = 'fictional-gmail-thread';
   await staging.ingest({ ...fixture, id: threadId, threadId, subject: 'Fictional quote', body: '' });
   const issues: WorkflowIssue[] = [];
-  const app = createBackend(config, { transport, pollIntervalMs: 1000, reportIssue: issue => issues.push(issue) });
+  const app = createBackend(config, { transport, pollIntervalMs: 1000, reportIssue: issue => issues.push(issue), providers: {
+    mailboxAddress: 'owner@example.test',
+    sendReply: async message => { sentReplies.push(Buffer.from(message.raw, 'base64url').toString()); return 'mock-gmail-message'; },
+  } });
   app.listen(0, '127.0.0.1');
   await once(app, 'listening');
   const endpoint = `http://127.0.0.1:${(app.address() as AddressInfo).port}/webhooks/whatsapp`;
@@ -469,6 +481,15 @@ test('Cloud API sends one edit prompt and an updated draft after an unquoted own
   }
 
   try {
+    await waitFor(async () => (await jobs()).some(job => job.provider_message_id === 'wamid.utility'));
+    assert.deepEqual(templates, ['greenline_new_email']);
+    assert.equal(cards.length, 0);
+    const tap = { id: 'wamid.template-tap', from: ownerNumber, type: 'button', context: { id: 'wamid.utility' },
+      button: { text: 'Voir le brouillon', payload: ' VOIR LE BROUILLON ' } };
+    await webhook([tap, tap]);
+    await webhook([tap]);
+    assert.ok((await db.query<{ at: string }>('select public.greenline_whatsapp_window($1) as at', [ownerNumber])).rows[0].at);
+    await waitFor(async () => (await jobs()).some(job => job.provider_message_id === outboundId));
     await waitFor(async () => (await jobs())[0]?.status === 'sent');
     assert.deepEqual(await jobs(), [{ kind: 'draft_review', status: 'sent', provider_message_id: outboundId }]);
     assert.equal(cards.length, 1);
@@ -517,7 +538,7 @@ test('Cloud API sends one edit prompt and an updated draft after an unquoted own
       id: 'wamid.owner-approve', from: ownerNumber, type: 'interactive', context: { id: 'wamid.greenline-demo-2' },
       interactive: { type: 'button_reply', button_reply: cards[1].action.buttons[0].reply },
     }]);
-    await waitFor(async () => (await jobs()).some(job => job.kind === 'email_reply' && job.status === 'failed'));
+    await waitFor(async () => (await jobs()).some(job => job.kind === 'email_reply' && job.status === 'sent' && job.provider_message_id === 'mock-gmail-message'));
     assert.equal(cards.length, 2);
     assert.deepEqual((await db.query('select action, whatsapp_message_id from public.owner_decisions order by created_at')).rows, [
       { action: 'edit', whatsapp_message_id: edit.id },
@@ -530,7 +551,8 @@ test('Cloud API sends one edit prompt and an updated draft after an unquoted own
     for (const rpc of ['ingest', 'owner_event', 'claim_delivery', 'finish_delivery', 'expire_deliveries']) {
       assert.ok(calls.includes(`greenline_${rpc}`));
     }
-    assert.deepEqual(issues.map(issue => issue.step === 'delivery' && issue.kind), ['email_reply']);
+    assert.deepEqual(issues, []);
+    assert.equal(sentReplies.length, 1);
   } finally {
     await new Promise<void>((resolve, reject) => app.close(error => error ? reject(error) : resolve()));
   }

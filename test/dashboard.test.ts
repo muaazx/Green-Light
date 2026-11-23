@@ -84,6 +84,13 @@ test('dashboard Gmail and Calendar controls and signed agenda commands work behi
           pendingEmail: 0, pendingLinkedin: 0, answered: 0, published: 0, nudges: [],
         });
         if (url.pathname.endsWith('/alert_notifications_log')) return Response.json([]);
+        if (url.pathname.endsWith('/greenline_whatsapp_inbound')) return Response.json(true);
+        if (url.pathname.endsWith('/greenline_whatsapp_command')) {
+          const { p_action } = JSON.parse(String(init?.body));
+          assert.equal(p_action, 'agenda');
+          return Response.json({ status: 'agenda' });
+        }
+        if (url.pathname.endsWith('/greenline_whatsapp_window')) return Response.json(new Date().toISOString());
         if (url.pathname.endsWith('/owner_recipients')) return Response.json([]);
         if (init?.method === 'HEAD') return new Response(null, { status: 200 });
         if (url.pathname.endsWith('/greenline_claim_delivery')) return Response.json(null);
@@ -99,7 +106,7 @@ test('dashboard Gmail and Calendar controls and signed agenda commands work behi
         }
         if (url.pathname.endsWith('/calendar_brief_claims')) {
           const { key } = JSON.parse(String(init?.body));
-          if (key.startsWith('command:') && !claims.has(key)) {
+          if (/^(?:command|template):/.test(key) && !claims.has(key)) {
             claims.add(key);
             return Response.json([{ key }]);
           }
@@ -205,9 +212,9 @@ test('dashboard Gmail and Calendar controls and signed agenda commands work behi
   const sendPath = '/dashboard/integrations/calendar/send-brief';
   assert.equal((await post(sendPath, {}, session)).status, 403);
   assert.equal((await post(sendPath, { csrf }, session)).headers.get('location'), '/dashboard?brief_sent=calendar');
-  const message = (id: string, text: string, from = '15555550100') => {
+  const message = (id: string, text: string, from = '15555550100', type: 'text' | 'button' = 'text') => {
     const body = JSON.stringify({ object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'messages', value: { metadata: { phone_number_id: '1234' },
-      messages: [{ id, from, type: 'text', text: { body: text } }],
+      messages: [{ id, from, type, ...(type === 'button' ? { button: { text } } : { text: { body: text } }) }],
     } }] }] });
     const signature = createHmac('sha256', 'fictional-meta').update(body).digest('hex');
     return fetch(base + '/webhooks/whatsapp', { method: 'POST', headers: { 'X-Hub-Signature-256': 'sha256=' + signature }, body });
@@ -220,6 +227,8 @@ test('dashboard Gmail and Calendar controls and signed agenda commands work behi
   assert.equal((await message('wamid.edit', 'brief')).status, 200);
   assert.equal((await message('wamid.edit', 'brief')).status, 200);
   assert.equal(briefs, 3);
+  assert.equal((await message('wamid.template', 'Voir l’agenda', '15555550100', 'button')).status, 200);
+  assert.equal(briefs, 4);
   const calendarDisconnect = '/dashboard/integrations/calendar/disconnect';
   assert.equal((await post(calendarDisconnect, {}, session)).status, 403);
   assert.equal((await post(calendarDisconnect, { csrf }, session)).headers.get('location'), '/dashboard?disconnected=calendar');

@@ -1,3 +1,4 @@
+import type { UtilityNotice } from './whatsapp/templates.ts';
 import type { createGoogleConnectionReader } from './email/gmail.ts';
 
 export function loadCalendarConfig(env: NodeJS.ProcessEnv) {
@@ -132,7 +133,7 @@ export function createCalendarBrief(
   config: ReturnType<typeof loadCalendarConfig>,
   readConnection: ReturnType<typeof createGoogleConnectionReader>,
   claim: (key: string) => Promise<boolean>,
-  sendText: (text: string) => Promise<unknown>,
+  sendText: (text: string, notice?: UtilityNotice) => Promise<unknown>,
   transport = fetch,
   canSend?: () => Promise<boolean>,
   pending?: () => Promise<string>,
@@ -151,7 +152,8 @@ export function createCalendarBrief(
     const accepted = !trigger || await claim(daily ? day.date : trigger);
     if (daily) completedDay = day.date;
     if (!accepted) return false;
-    await sendText([formatBrief(events, day.date, config), counts].filter(Boolean).join('\n\n'));
+    const brief = [formatBrief(events, day.date, config), counts].filter(Boolean).join('\n\n');
+    await sendText(brief, { kind: 'schedule', params: [day.date, brief] });
     return true;
   }
   return { send, daily: (now?: Date) => send(now, 'daily'), eventsBetween };

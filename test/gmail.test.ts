@@ -119,6 +119,8 @@ test('Gmail filters security notices and receipts before classification, and ver
     receipt: { subject: 'Receipt for your payment' },
     autoReply: { extra: [{ name: 'X-Autoreply', value: 'yes' }] },
     suppress: { extra: [{ name: 'X-Auto-Response-Suppress', value: 'All' }] },
+    bank: { from: 'communications@info.meezanbank.com' },
+    railway: { from: 'hello@news.railway.app' },
   };
   const skipped = new Map<string, string>();
   const full: string[] = [];
@@ -135,7 +137,7 @@ test('Gmail filters security notices and receipts before classification, and ver
     const id = url.pathname.split('/').at(-1)!;
     if (id === 'messages') {
       const second = url.searchParams.has('pageToken');
-      return Response.json({ messages: Object.keys(fixtures).slice(second ? 5 : 0, second ? 8 : 5).map(id => ({ id })),
+      return Response.json({ messages: Object.keys(fixtures).slice(second ? 5 : 0, second ? 10 : 5).map(id => ({ id })),
         nextPageToken: second ? undefined : 'page2' });
     }
     if (url.pathname.includes('/threads/')) return Response.json({ messages: [{
@@ -155,7 +157,7 @@ test('Gmail filters security notices and receipts before classification, and ver
   assert.deepEqual((await provider.readInbox!()).map(email => email.id), ['ownerReply']);
   assert.deepEqual(await provider.readInbox!(), []);
   assert.deepEqual(full, ['reset', 'ownerReply']);
-  assert.deepEqual([...skipped], ['linkedin', 'pin', 'reset', 'newsletter', 'receipt', 'autoReply', 'suppress']
+  assert.deepEqual([...skipped], ['linkedin', 'pin', 'reset', 'newsletter', 'receipt', 'autoReply', 'suppress', 'bank', 'railway']
     .map(id => [id, 'skipped_automated']));
 });
 

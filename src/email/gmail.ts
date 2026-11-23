@@ -96,8 +96,8 @@ type GmailPart = {
 
 const filterHeaders = ['From', 'Reply-To', 'Subject', 'Message-ID', 'In-Reply-To', 'References', 'List-Unsubscribe',
   'Precedence', 'Auto-Submitted', 'X-Autoreply', 'X-Auto-Response-Suppress', 'Return-Path'];
-const automatedAddress = /(?:^|[+._-])(?:no[._-]?reply|do[._-]?not[._-]?reply|mailer[._-]?daemon|postmaster|invitations|notifications?|notify|alerts?|automated|newsletters?|news|marketing|billing|receipts?|updates|communications)(?:[+._-]|$)/i;
-const platformAddress = /^(?:messaging|security|members|jobs|job-alerts|support|invitations?|messages)(?:[+._-]|$)/i;
+const automatedAddress = /(?:^|[+._-])(?:no[._-]?reply|do[._-]?not[._-]?reply|mailer[._-]?daemon|postmaster|invitations?|invite|notifications?|notify|alerts?|automated|newsletters?|news|marketing|billing|receipts?|updates|communications|digest|support|service|security)(?:[+._-]|$)/i;
+const automatedDomain = /^(?:info|news|mail|email|notify|alerts)\.|(?:^|\.)(?:meezanbank\.com|railway\.app|linkedin\.com|google\.com)$/i;
 const addresses = (text: string): string[] => text.toLowerCase().match(/[^\s<>,;"@]+@[^\s<>,;"@]+/g) ?? [];
 const transactional = /\b(?:verification code|verify your new device|(?:here(?:['’]s| is)|use) your pin|one[ -]time (?:password|code)|otp|password (?:was |has been )?(?:successfully )?reset|reset your password|sign[ -]in attempt|security alert|receipt for your payment|order confirmation|payment receipt|code de vérification|réinitialis(?:er|ation de) (?:votre|du) mot de passe|confirmation de commande)\b/iu;
 const unsubscribe = /(?:^|\n)\s*(?:click (?:here )?to )?(?:unsubscribe|se désabonner)\b/iu;
@@ -119,8 +119,7 @@ function ignoreMessage(part: GmailPart, sender: string, mailbox: string) {
         case 'reply-to':
           return addresses(value).some(address => {
             const [local, domain] = address.split('@');
-            return automatedAddress.test(local) || domain === 'accounts.google.com' ||
-              (/(?:^|\.)linkedin\.com$/.test(domain) && platformAddress.test(local));
+            return automatedAddress.test(local) || automatedDomain.test(domain);
           });
         default: return false;
       }

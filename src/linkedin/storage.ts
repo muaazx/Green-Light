@@ -64,7 +64,7 @@ export function linkedinStorage(config: SupabaseConfig, secret: string, transpor
     },
     async mediaToClean() {
       return request<Pick<Draft, 'id' | 'media_storage_path'>[]>('linkedin_drafts', 'GET', {
-        status: 'in.(published,rejected,failed,unknown)',
+        status: 'in.(published,rejected,failed,unknown,dismissed)',
         media_storage_path: 'not.is.null', claimed_at: 'is.null', select: 'id,media_storage_path', limit: '10',
       });
     },

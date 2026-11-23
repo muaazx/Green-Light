@@ -107,8 +107,27 @@ export function createBackend(
     wakeRequested = false;
   }
 
+  async function clearPending(messageId: string, owner: string | undefined) {
+    if (!whatsapp || !owner) return false;
+    const result = await prefs.dismiss(messageId, owner);
+    if (result.status === 'editing') return false;
+    if (result.status === 'dismissed') {
+      await whatsapp.sendTextToOwner(copy.pendingCleared(result.count ?? 0), owner)
+        .catch(() => console.warn('Greenline dismissal confirmation could not be sent'));
+      if (running) {
+        wakeRequested = true;
+        if (!polling) schedulePoll();
+      }
+    }
+    return true;
+  }
+  const isClear = (text: string | undefined) => /^(?:clear|vider|tout\s+ignorer)$/iu.test(text?.trim() ?? '');
+
   const server = createApp(config, transport, undefined, {
     handleSocialEvent: social && (async event => {
+      if (event.action === 'text' && isClear(event.text) && await clearPending(event.messageId, event.owner)) {
+        return 'recorded';
+      }
       const result = await social.handle(event);
       if (running && result === 'recorded') {
         wakeRequested = true;
@@ -117,6 +136,8 @@ export function createBackend(
       return result;
     }),
     async handleOwnerEvent(event) {
+      if (event.action === 'revision' && isClear(event.body) &&
+          await clearPending(event.messageId, (await recipients.resolve()).whatsapp?.slice(1))) return 'pending_cleared';
       const result = await workflow.handleOwnerEvent(event);
       if (result === 'ignored' && whatsapp && event.action === 'revision' && !event.context &&
           /^(?:help|aide|\?)$/i.test(event.body.trim())) {

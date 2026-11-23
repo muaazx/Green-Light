@@ -40,8 +40,8 @@ test('operations reminders, pending approvals, recap, and health alerts deduplic
     store: {
       preferences: async () => alertDefaults,
       claim: async key => { if (claims.has(key)) return false; claims.add(key); return true; },
-      snapshot: async () => ({ pendingEmail: 1, pendingLinkedin: 1, answered: 3, published: 2,
-        nudges: [{ key: 'email:fixture', sender: 'Camille' }, { key: 'linkedin:fixture', sender: null }] }),
+      snapshot: async () => ({ pendingEmail: 5, pendingLinkedin: 0, answered: 3, published: 2,
+        nudgeEmail: 5, nudgeLinkedin: 0, nudgeSender: 'Camille' }),
     },
   };
   const config = { language: 'en' as const, timezone: 'Europe/Paris', dashboard: 'https://greenline.example.test/dashboard' };
@@ -54,12 +54,13 @@ test('operations reminders, pending approvals, recap, and health alerts deduplic
   assert.equal(sent.filter(item => /Upcoming Job/.test(item)).length, 1);
   assert.match(sent.find(item => item.includes('Boiler repair'))!, /Tight schedule/);
   assert.match(sent.find(item => item.includes('Boiler repair'))!, /https:\/\/maps.google.com\/\?q=4%20rue%20du%20Port/);
-  assert.equal(sent.filter(item => item.includes('waiting for approval')).length, 2);
+  assert.equal(sent.filter(item => item.includes('waiting for approval')).length, 1);
+  assert.match(sent.find(item => item.includes('waiting for approval'))!, /5 customer replies.*Reply “clear”/);
   const recap = sent.find(item => item.includes('Your day at a glance'));
   assert.match(recap!, /Customer replies sent: 3.*LinkedIn posts published: 2.*09:30.*Morning visit/s);
   assert.equal(sent.filter(item => item.includes('Your day at a glance')).length, 1);
   assert.equal(sent.filter(item => item.includes('Reconnect Gmail')).length, 1);
   assert.equal(sms.length, 1);
   assert.match(sms[0], /LinkedIn.*\/dashboard/);
-  assert.match(await first.pending(now), /1 email\(s\).*1 LinkedIn/);
+  assert.match(await first.pending(now), /5 email\(s\).*0 LinkedIn/);
 });

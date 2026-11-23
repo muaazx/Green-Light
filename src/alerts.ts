@@ -10,7 +10,7 @@ export const alertDefaults = {
 };
 export type AlertPreferences = typeof alertDefaults;
 export type AlertSnapshot = { pendingEmail: number; pendingLinkedin: number; answered: number; published: number;
-  nudges: { key: string; sender: string | null }[] };
+  nudgeEmail: number; nudgeLinkedin: number; nudgeSender: string | null };
 
 export function alertStorage(config: SupabaseConfig, transport = fetch) {
   async function request<T>(path: string, method: string, query: Record<string, string>, body?: object, prefer?: string) {
@@ -42,6 +42,10 @@ export function alertStorage(config: SupabaseConfig, transport = fetch) {
       return request<AlertSnapshot>('rpc/greenline_alert_snapshot', 'POST', {}, {
         p_start: day.timeMin, p_end: day.timeMax, p_due: new Date(now.valueOf() - 7200000).toISOString(), p_owner: owner,
       });
+    },
+    dismiss(messageId: string, owner: string) {
+      return request<{ status: 'editing' | 'duplicate' | 'dismissed'; count?: number }>('rpc/greenline_clear_pending_drafts',
+        'POST', {}, { p_message_id: messageId, p_owner: owner });
     },
   };
 }
@@ -122,8 +126,10 @@ export function createOperationsAlerts(config: { timezone: string; language: Mes
     const recapDue = preferences.eod_recap_enabled && day.hour >= preferences.eod_recap_hour && recapDay !== day.date;
     if (!preferences.pending_draft_nudges_enabled && !recapDue) return;
     const snapshot = await deps.store.snapshot(day, now, owner);
-    if (preferences.pending_draft_nudges_enabled) {
-      for (const draft of snapshot.nudges.slice(0, 3)) await sendOnce('nudge:' + draft.key, copy.nudge(draft.sender ?? undefined));
+    if (preferences.pending_draft_nudges_enabled && snapshot.nudgeEmail + snapshot.nudgeLinkedin > 0) {
+      const alert = snapshot.nudgeEmail + snapshot.nudgeLinkedin === 1 ? copy.nudge(snapshot.nudgeSender ?? undefined)
+        : copy.nudgeBatch(snapshot.nudgeEmail, snapshot.nudgeLinkedin);
+      await sendOnce('pending_nudge_batch:' + day.date, alert);
     }
     if (recapDue) {
       const tomorrow = calendarDay(new Date(Date.parse(day.timeMax) + 1000), config.timezone);

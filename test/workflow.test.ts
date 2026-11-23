@@ -24,15 +24,16 @@ const fixture = {
   receivedAt: '2026-11-20T09:00:00Z',
 };
 
-async function localDatabase(t: TestContext) {
+async function localDatabase(t: TestContext, beforeCleanup?: (db: PGlite) => Promise<void>) {
   const db = new PGlite();
   t.after(() => db.close());
   await db.exec('create role anon; create role authenticated; create role service_role bypassrls');
   for (const migration of ['202611190001_demo_foundation', '202611200001_demo_workflows', '202611200002_whatsapp_edit_prompts',
     '202611210001_gmail_connection', '202611210002_gmail_poll_window', '202611210003_whatsapp_owner_receipts',
     '202611220001_urgent_sms_context', '202611220004_owner_recipients', '202611220005_linkedin',
-    '202611220006_gmail_intent', '202611220007_linkedin_media', '202611230001_operations_alerts']) {
+    '202611220006_gmail_intent', '202611220007_linkedin_media', '202611230001_operations_alerts', '202611230002_pending_draft_cleanup']) {
     const sql = await readFile(new URL(`../supabase/migrations/${migration}.sql`, import.meta.url), 'utf8');
+    if (migration === '202611230002_pending_draft_cleanup') await beforeCleanup?.(db);
     await db.exec(sql);
   }
   await db.exec('set role service_role');
@@ -44,6 +45,11 @@ async function localDatabase(t: TestContext) {
     assert.equal(new Headers(init?.headers).get('apikey'), supabase.secretKey);
     if (init?.method === 'HEAD') return new Response(null, { status: 200 });
     if (url.pathname.endsWith('/alert_preferences')) return Response.json([]);
+    if (url.pathname.endsWith('/alert_notifications_log')) {
+      const { alert_key } = JSON.parse(String(init?.body));
+      return Response.json((await db.query('insert into public.alert_notifications_log (alert_key) values ($1) on conflict do nothing returning alert_key',
+        [alert_key])).rows);
+    }
     if (url.pathname.endsWith('/owner_recipients')) {
       if (init?.method !== 'POST') return Response.json((await db.query('select * from public.owner_recipients')).rows);
       const { whatsapp_connected, whatsapp_phone, sms_phone } = JSON.parse(String(init.body));
@@ -63,6 +69,77 @@ async function localDatabase(t: TestContext) {
   };
   return { db, supabase, transport };
 }
+
+test('cleanup expires old and automated email drafts, and signed clear commands dismiss both queues once', async t => {
+  async function seedEmail(db: PGlite, id: string, sender: string, hours: number) {
+    const incoming = (await db.query<{ id: string }>(`insert into public.incoming_emails
+      (gmail_message_id,gmail_thread_id,sender,subject,body,received_at) values ($1,$1,$2,'Fixture','Test',now()) returning id`, [id, sender])).rows[0].id;
+    const draft = (await db.query<{ id: string }>(`insert into public.draft_versions (email_id,version,recipient,subject,body,created_at)
+      values ($1,1,$2,'Re: Fixture','Test',now()-make_interval(hours=>$3)) returning id`, [incoming, sender, hours])).rows[0].id;
+    await db.query(`insert into public.delivery_jobs (email_id,draft_version_id,kind,status,provider_message_id,finished_at)
+      values ($1,$2,'draft_review','sent',$3,now()-make_interval(hours=>$4))`, [incoming, draft, 'wamid.' + id, hours]);
+    return draft;
+  }
+  const { db, supabase, transport } = await localDatabase(t, async db => {
+    await seedEmail(db, 'old', 'old@example.test', 27);
+    await seedEmail(db, 'invite', 'invitations@linkedin.com', 3);
+    await seedEmail(db, 'bank', 'communications@info.meezanbank.com', 3);
+    await seedEmail(db, 'railway', 'hello@news.railway.app', 3);
+    await seedEmail(db, 'genuine', 'genuine@example.test', 3);
+  });
+  const summary = async () => (await db.query<{ result: { pendingEmail: number; nudgeEmail: number; nudgeSender: string | null } }>(
+    "select public.greenline_alert_snapshot(now()-interval '1 day', now(), now()-interval '2 hours',$1) as result", [ownerNumber],
+  )).rows[0].result;
+  const initial = await summary();
+  assert.deepEqual([initial.pendingEmail, initial.nudgeEmail, initial.nudgeSender], [1, 1, 'genuine@example.test']);
+  assert.deepEqual((await db.query('select dismiss_reason, count(*)::int as count from public.draft_versions where dismissed_at is not null group by dismiss_reason order by dismiss_reason')).rows,
+    [{ dismiss_reason: 'expired', count: 1 }, { dismiss_reason: 'skipped_automated', count: 3 }]);
+  await seedEmail(db, 'fresh-legacy', 'digest@example.test', 3);
+  const mode = loadConfig({
+    SUPABASE_URL: supabase.url, SUPABASE_SECRET_KEY: supabase.secretKey,
+    META_APP_SECRET: appSecret, WHATSAPP_VERIFY_TOKEN: 'test-verify', WHATSAPP_ACCESS_TOKEN: 'test-token',
+    WHATSAPP_PHONE_NUMBER_ID: phoneNumberId, WHATSAPP_OWNER_ID: ownerNumber,
+  });
+  const confirmations: string[] = [];
+  const server = createBackend(mode, { transport: async (input, init) => {
+    const url = new URL(String(input));
+    if (url.hostname === 'graph.facebook.com') {
+      confirmations.push(JSON.parse(String(init?.body)).text.body);
+      return Response.json({ messages: [{ id: 'wamid.confirmation' }] });
+    }
+    return transport(input, init);
+  } });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}/webhooks/whatsapp`;
+  async function send(id: string, words: string, quoted = false) {
+    const body = JSON.stringify({ object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'messages', value: {
+      metadata: { phone_number_id: phoneNumberId }, messages: [{ id, from: ownerNumber, type: 'text',
+        text: { body: words }, ...(quoted ? { context: { id: 'wamid.reminder' } } : {}) }],
+    } }] }] });
+    const signature = createHmac('sha256', appSecret).update(body).digest('hex');
+    assert.equal((await fetch(endpoint, { method: 'POST', body, headers: { 'X-Hub-Signature-256': 'sha256=' + signature } })).status, 200);
+  }
+  assert.equal((await summary()).pendingEmail, 1);
+  const legacy = (await db.query<{ dismiss_reason: string }>(`select draft.dismiss_reason from public.draft_versions draft
+    join public.incoming_emails mail on mail.id=draft.email_id where mail.gmail_message_id='fresh-legacy'`)).rows[0];
+  assert.equal(legacy.dismiss_reason, 'skipped_automated');
+  await db.query("insert into public.linkedin_drafts (generation, owner_phone, notes, status) values (gen_random_uuid(),$1,'Fixture','review')", [ownerNumber]);
+  await send('wamid.clear', 'clear');
+  await send('wamid.clear', 'clear');
+  assert.equal(confirmations.filter(text => text.includes('ont été ignorés')).length, 1);
+  assert.match(confirmations.find(text => text.includes('ont été ignorés'))!, /\(2\)/);
+  assert.equal((await summary()).pendingEmail, 0);
+  assert.deepEqual((await db.query('select status from public.linkedin_drafts')).rows, [{ status: 'dismissed' }]);
+  const next = await seedEmail(db, 'next', 'next@example.test', 3);
+  await send('wamid.vider', 'vider', true);
+  assert.match(confirmations.filter(text => text.includes('ont été ignorés')).at(-1)!, /\(1\)/);
+  const approval = await workflowStore(supabaseWorkflowRpc(supabase, transport)).ownerEvent({
+    action: 'approve', draftId: next, context: 'wamid.next', messageId: 'wamid.stale-approve',
+  });
+  assert.equal(approval, 'ignored');
+});
 
 test('Live Gmail review requires actionable Gemini output and stores the reason for skips and review cards', async t => {
   const { db, supabase, transport } = await localDatabase(t);
@@ -104,12 +181,12 @@ test('Live Gmail review requires actionable Gemini output and stores the reason 
   assert.deepEqual(marked, ['quote', 'booking', 'leak']);
   assert.equal(alerts.length, 1);
   assert.equal(cards.length, 3);
-  const snapshot = (await db.query<{ result: { pendingEmail: number; nudges: { sender: string }[] } }>(
+  const snapshot = (await db.query<{ result: { pendingEmail: number; nudgeEmail: number; nudgeSender: string } }>(
     "select public.greenline_alert_snapshot('2000-01-01','2099-01-01','2099-01-01','15550100001') as result",
   )).rows[0].result;
   assert.equal(snapshot.pendingEmail, 3);
-  assert.equal(snapshot.nudges.length, 3);
-  assert.ok(snapshot.nudges.every(nudge => nudge.sender === 'Fictional Client'));
+  assert.equal(snapshot.nudgeEmail, 3);
+  assert.equal(snapshot.nudgeSender, 'Fictional Client');
   assert.match(cards[0], /Devis de pompe à chaleur.*quelle est la superficie/s);
   assert.match(cards[1], /Rendez-vous demandé.*Which weekday/s);
   assert.match(cards[2], /Fuite active signalée.*job-site address/s);

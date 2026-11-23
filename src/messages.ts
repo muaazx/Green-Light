@@ -107,6 +107,16 @@ export function messages(language: MessageLanguage) {
         `⏰ *Reminder:* Your reply to ${compact(name)} is still waiting for approval above.`)
       : pick('⏰ *Un petit rappel :* un brouillon LinkedIn attend votre validation plus haut.',
         '⏰ *Reminder:* A LinkedIn draft is still waiting for approval above.'),
+    nudgeBatch: (emails: number, linkedin: number) => {
+      const pending = emails && linkedin
+        ? pick(`${emails} réponse(s) client et ${linkedin} brouillon(s) LinkedIn`, `${emails} customer replies and ${linkedin} LinkedIn drafts`)
+        : emails ? pick(`${emails} réponses clients`, `${emails} customer replies`)
+        : pick(`${linkedin} brouillons LinkedIn`, `${linkedin} LinkedIn drafts`);
+      return pick(`⏰ *Un petit rappel :* ${pending} attendent votre validation plus haut. Répondez « vider » pour tout ignorer.`,
+        `⏰ *Reminder:* ${pending} are waiting for approval above. Reply “clear” to dismiss all.`);
+    },
+    pendingCleared: (count: number) => pick(`🗑️ Tous les brouillons en attente (${count}) ont été ignorés.`,
+      `🗑️ All pending drafts (${count}) were dismissed.`),
     recap: (emails: number, posts: number, pending: string, tomorrow?: string | null) => [
       pick('🌙 *Votre journée en bref*', '🌙 *Your day at a glance*'),
       pick(`• Emails envoyés : ${emails}\n• Publications LinkedIn : ${posts}`, `• Customer replies sent: ${emails}\n• LinkedIn posts published: ${posts}`),

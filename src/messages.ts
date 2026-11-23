@@ -83,8 +83,8 @@ export function messages(language: MessageLanguage) {
       : kind === 'audio' ? pick('Note vocale utilisée pour un post texte.', 'Voice note used to draft a text-only post.') : '',
     connect: (url: string) => pick(`Connectez LinkedIn dans Quick Desk, puis renvoyez votre pièce jointe : ${url}`,
       `Connect LinkedIn in Quick Desk, then send your attachment again: ${url}`),
-    help: pick('👋 *Un coup de main ?*\n• agenda — planning du jour\n• post <note> ou une photo, vidéo ou note vocale — brouillon LinkedIn\n• Répondez à une carte pour reprendre votre brouillon.',
-      '👋 *What can I help with?*\n• agenda — today’s schedule\n• post <note> or send a photo, video, or voice note — draft a LinkedIn post\n• Reply to a card to follow up on its draft.'),
+    help: pick('👋 *Un coup de main ?*\n• agenda — planning du jour\n• post: <note> ou une photo, vidéo ou note vocale — brouillon LinkedIn\n• Répondez à une carte pour reprendre votre brouillon.',
+      '👋 *What can I help with?*\n• agenda — today’s schedule\n• post: <note> or send a photo, video, or voice note — draft a LinkedIn post\n• Reply to a card to follow up on its draft.'),
     urgentSms(sender: string, summary: string, hasReview: boolean) {
       const follow = hasReview ? pick(' Brouillon prévu sur WhatsApp.', ' Reply card queued for WhatsApp.') : '';
       return `🚨 Quick Desk — ${pick('URGENCE', 'URGENT')}: ${compact(sender, 85)} — ${compact(summary, 115)}.${follow}`;

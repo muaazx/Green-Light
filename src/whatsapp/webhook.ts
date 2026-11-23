@@ -8,13 +8,14 @@ import type { ResolveRecipients } from '../recipients.ts';
 import { templateCommand, type TemplateCommand } from './templates.ts';
 
 export type WhatsAppWindowHandlers = {
+  text?(owner: string, messageId: string, text: string): Promise<unknown>;
   inbound(owner: string, messageId: string, timestamp: unknown): Promise<unknown>;
   template(owner: string, messageId: string, action: TemplateCommand, context: string | null): Promise<void>;
 };
 
 const probeActions = ['approve', 'edit', 'reject'] as const;
 type ProbeAction = typeof probeActions[number];
-export type WhatsAppOwnerHandler = (event: OwnerEvent) => Promise<OwnerEventResult | 'brief_sent' | 'help_sent' | 'pending_cleared'>;
+export type WhatsAppOwnerHandler = (event: OwnerEvent) => Promise<OwnerEventResult | 'brief_sent' | 'help_sent' | 'pending_cleared' | 'assistant_queued'>;
 const draftButton = /^greenline-draft:([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}):(approve|edit|reject)$/;
 const postButton = /^greenline-post:([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}):(publish|edit|reject)$/;
 const socialMedia = ['image', 'video', 'document', 'audio'];
@@ -173,6 +174,7 @@ export async function handleWhatsAppWebhook(
     if (window && ownerId && typeof message.id === 'string' && message.id && !seen.has(message.id)) {
       try {
         await window.inbound(ownerId, message.id, message.timestamp);
+        if (typeof text === 'string' && text.trim()) await window.text?.(ownerId, message.id, text);
         if (message.type === 'button') {
           const quickReply = record(message.button);
           const command = templateCommand(quickReply.payload, quickReply.text);

@@ -87,7 +87,7 @@ export function createWhatsAppSender(config: WhatsAppSendConfig, transport = fet
   return {
     sendWhatsAppTemplate,
     sendReview: (card: ReviewCard, _id?: string, notice?: UtilityNotice) => sendWithUtility(owner => sendCard(card, owner), notice),
-    sendUtility: (text: string, notice?: UtilityNotice) => sendWithUtility(owner => sendText(text, owner), notice),
+    sendUtility: (text: string, notice?: UtilityNotice, expectedOwner?: string) => sendWithUtility(owner => sendText(text, owner), notice, expectedOwner),
     sendPendingCard: (card: ReviewCard, owner: string, notice: UtilityNotice, preview?: string) =>
       sendWithUtility(async recipient => {
         if (preview) await sendText(preview, recipient);

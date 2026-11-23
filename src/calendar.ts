@@ -41,7 +41,8 @@ export function calendarDay(now: Date, timezone: string) {
 export type GoogleCalendarEvent = {
   id?: string;
   start?: { date?: string; dateTime?: string }; end?: { date?: string; dateTime?: string };
-  status?: string; summary?: string; location?: string;
+  status?: string; summary?: string; location?: string; description?: string;
+  attendees?: { displayName?: string; email?: string; self?: boolean; responseStatus?: string }[];
 };
 
 export function analyzeSchedule(events: GoogleCalendarEvent[], minimumBuffer: number, untitled = 'Untitled appointment') {
@@ -133,14 +134,14 @@ export function createCalendarBrief(
   config: ReturnType<typeof loadCalendarConfig>,
   readConnection: ReturnType<typeof createGoogleConnectionReader>,
   claim: (key: string) => Promise<boolean>,
-  sendText: (text: string, notice?: UtilityNotice) => Promise<unknown>,
+  sendText: (text: string, notice?: UtilityNotice, expectedOwner?: string) => Promise<unknown>,
   transport = fetch,
   canSend?: () => Promise<boolean>,
   pending?: () => Promise<string>,
 ) {
   let completedDay: string | undefined;
   const eventsBetween = createCalendarReader(config.timezone, readConnection, transport);
-  async function send(now = new Date(), trigger?: string) {
+  async function send(now = new Date(), trigger?: string, expectedOwner?: string) {
     const day = calendarDay(now, config.timezone);
     const daily = trigger === 'daily';
     if (daily && (day.hour < config.hour || completedDay === day.date)) return false;
@@ -153,7 +154,7 @@ export function createCalendarBrief(
     if (daily) completedDay = day.date;
     if (!accepted) return false;
     const brief = [formatBrief(events, day.date, config), counts].filter(Boolean).join('\n\n');
-    await sendText(brief, { kind: 'schedule', params: [day.date, brief] });
+    await sendText(brief, { kind: 'schedule', params: [day.date, brief] }, expectedOwner);
     return true;
   }
   return { send, daily: (now?: Date) => send(now, 'daily'), eventsBetween };

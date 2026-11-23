@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { once } from 'node:events';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
@@ -16,8 +16,8 @@ import { downloadPostMedia } from '../src/linkedin/media.ts';
 async function linkedinDatabase() {
   const db = new PGlite();
   await db.exec('create role anon; create role authenticated; create role service_role bypassrls');
-  for (const migration of ['202611190001_demo_foundation', '202611200001_demo_workflows', '202611220005_linkedin', '202611220007_linkedin_media']) {
-    await db.exec(await readFile(new URL(`../supabase/migrations/${migration}.sql`, import.meta.url), 'utf8'));
+  for (const migration of (await readdir(new URL('../supabase/migrations/', import.meta.url))).sort()) {
+    await db.exec(await readFile(new URL(`../supabase/migrations/${migration}`, import.meta.url), 'utf8'));
   }
   await db.exec('set role service_role');
   return db;
@@ -134,13 +134,14 @@ test('LinkedIn SQL prevents drafts during email revisions and deduplicates recor
   const event = async (id: string, action: string, text: string, media: string | null = null) =>
     (await db.query<{ result: string }>(`select public.greenline_linkedin_event($1,'15550100001',$2,null,null,$3,$4) as result`,
       [id, action, text, media])).rows[0].result;
-  assert.equal(await event('email-text', 'text', 'post a note'), 'ignored');
+  assert.equal(await event('email-text', 'text', 'post: a note'), 'ignored');
   assert.equal(await event('email-photo', 'image', 'photo', '123'), 'duplicate');
   assert.deepEqual((await db.query('select id from public.linkedin_drafts')).rows, []);
   await db.exec(`insert into public.draft_versions (email_id,version,recipient,subject,body)
     select email_id,2,recipient,subject,'Updated' from public.draft_versions;`);
-  assert.equal(await event('new-note', 'text', 'post a note'), 'recorded');
-  assert.equal(await event('new-note', 'text', 'post a note'), 'duplicate');
+  assert.equal(await event('question', 'text', 'post status today?'), 'ignored');
+  assert.equal(await event('new-note', 'text', 'post: a note'), 'recorded');
+  assert.equal(await event('new-note', 'text', 'post: a note'), 'duplicate');
   assert.deepEqual((await db.query('select notes from public.linkedin_drafts')).rows, [{ notes: 'a note' }]);
 });
 
@@ -247,6 +248,10 @@ test('LinkedIn OAuth and signed WhatsApp drafts, photo uploads, revisions, and p
     if (table === 'greenline_claim_delivery') return Response.json(null);
     if (table === 'greenline_owner_event') return Response.json('ignored');
     if (table === 'greenline_reserve_linkedin_post') return Response.json('reserved');
+    if (table === 'whatsapp_chat_messages') return new Response(null, { status: 204 });
+    if (table === 'greenline_claim_whatsapp_chat' || table === 'greenline_email_edit_context' || table === 'greenline_owner_event') {
+      return Response.json(table === 'greenline_owner_event' ? 'ignored' : null);
+    }
     if (table === 'greenline_linkedin_event') {
       const args = JSON.parse(String(init?.body));
       const { rows } = await db.query('select public.greenline_linkedin_event($1,$2,$3,$4,$5,$6,$7) as result',
@@ -386,9 +391,9 @@ test('LinkedIn OAuth and signed WhatsApp drafts, photo uploads, revisions, and p
     await waitFor(async () => cards.length === count && (await db.query(`select id from public.linkedin_drafts where card_id=$1`,
       ['wamid.card-' + count])).rows.length === 1);
   }
-  assert.equal(await text('text-post', 'PoSt Heat pump installed in Lyon.'), 200);
+  assert.equal(await text('text-post', 'PoSt: Heat pump installed in Lyon.'), 200);
   await cardAndStored(1);
-  await text('text-post', 'PoSt Heat pump installed in Lyon.');
+  await text('text-post', 'PoSt: Heat pump installed in Lyon.');
   await tap(0, 'Publish', 'wrong-context', 'wamid.wrong');
   assert.equal(posts.length, 0);
   await tap(0, 'Edit', 'edit-post');
@@ -413,7 +418,7 @@ test('LinkedIn OAuth and signed WhatsApp drafts, photo uploads, revisions, and p
   assert.equal(multimodal, 2);
   assert.equal(storedMedia.size, 0);
   assert.equal(posts.length, 3);
-  await text('reject-draft', 'linkedin this draft should be discarded');
+  await text('reject-draft', 'linkedin: this draft should be discarded');
   await cardAndStored(5);
   await tap(4, 'Reject', 'reject-post');
   await waitFor(() => receipts.includes('🗑️ *Draft discarded.* Nothing was sent.'));
@@ -429,7 +434,7 @@ test('LinkedIn OAuth and signed WhatsApp drafts, photo uploads, revisions, and p
   assert.equal((await post(disconnect, { csrf }, session)).headers.get('location'), '/dashboard?disconnected=linkedin');
   assert.deepEqual((await db.query('select * from public.linkedin_connection')).rows, []);
   assert.match(await (await get('/dashboard', session)).text(), /Connect LinkedIn/);
-  await text('after-disconnect', 'post should be ignored');
+  await text('after-disconnect', 'post: should be ignored');
   await webhook({ id: 'photo-after-disconnect', type: 'document', document: { id: '4321' } });
   assert.ok(receipts.some(text => text.includes('Connect LinkedIn') && text.includes('/dashboard')));
   assert.equal((await db.query('select id from public.linkedin_drafts')).rows.length, 5);

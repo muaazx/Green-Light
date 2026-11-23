@@ -55,8 +55,8 @@ export function whatsappWindowStore(config: SupabaseConfig, transport = fetch) {
     link: (owner: string, id: string, notice: UtilityNotice) => rpc<boolean>('link', {
       p_owner: owner, p_wamid: id, p_draft: notice.draftId ?? null, p_inquiry_job: notice.inquiryJobId ?? null,
     }),
-    command: (owner: string, id: string, command: TemplateCommand, context: string | null) =>
+    command: (owner: string, id: string, command: TemplateCommand, context: string | null, preserveEdit = false) =>
       rpc<{ status: string; count?: number; remaining?: number; sender?: string; subject?: string; summary?: string }>(
-        'command', { p_owner: owner, p_message_id: id, p_action: command, p_context: context }),
+        'command', { p_owner: owner, p_message_id: id, p_action: command, p_context: context, ...(preserveEdit ? { p_preserve_edit: true } : {}) }),
   };
 }

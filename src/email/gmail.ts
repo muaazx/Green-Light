@@ -314,3 +314,53 @@ export function createGmailProvider(config: GoogleConfig, db: GmailPollDatabase,
     },
   };
 }
+
+export function createGmailSearch(readConnection: ReturnType<typeof createGoogleConnectionReader>, transport = fetch) {
+  return async function search(query: string, sender: string, limit: number, includeAutomated: boolean) {
+    const connection = await readConnection('gmail');
+    if (!connection) return null;
+    async function get(url: URL) {
+      const request = (token: string) => transport(url, {
+        headers: { Authorization: 'Bearer ' + token }, redirect: 'error', signal: AbortSignal.timeout(8000),
+      });
+      let response = await request(connection!.accessToken);
+      if (response.status === 401) {
+        await response.body?.cancel();
+        const renewed = await readConnection('gmail', connection!.accessToken);
+        if (!renewed) throw new Error('Gmail disconnected');
+        response = await request(renewed.accessToken);
+      }
+      if (!response.ok) throw new Error('Gmail search failed');
+      return response.json();
+    }
+    const base = 'https://gmail.googleapis.com/gmail/v1/users/me/messages';
+    const list = new URL(base);
+    const senderTerm = sender.replace(/["\\\r\n]/gu, ' ').trim();
+    list.searchParams.set('q', ['newer_than:90d', '-in:trash', '-in:spam',
+      includeAutomated ? '' : '-category:promotions -category:social -category:forums',
+      senderTerm ? 'from:"' + senderTerm + '"' : '', query].filter(Boolean).join(' '));
+    list.searchParams.set('maxResults', String(Math.min(20, limit * 2)));
+    const page = await get(list) as { messages?: { id?: string }[] };
+    const ids = (page.messages ?? []).flatMap(item => typeof item.id === 'string' && /^[a-z0-9_-]+$/i.test(item.id) ? [item.id] : []);
+    const results = [];
+    for (let start = 0; start < ids.length && results.length < limit; start += 5) {
+      const batch = await Promise.all(ids.slice(start, start + 5).map(async id => {
+        const url = new URL(base + '/' + encodeURIComponent(id));
+        url.searchParams.set('format', 'metadata');
+        for (const name of filterHeaders) url.searchParams.append('metadataHeaders', name);
+        const message = await get(url) as { threadId?: string; internalDate?: string; snippet?: string; payload?: GmailPart };
+        const part = message.payload ?? {};
+        const from = header(part, 'from') ?? '';
+        const subject = header(part, 'subject') ?? '';
+        const snippet = (message.snippet ?? '').slice(0, 350);
+        if (!includeAutomated && (ignoreMessage(part, addresses(from)[0] ?? '', connection.email.toLowerCase()) ||
+          header(part, 'list-unsubscribe') !== undefined || transactional.test(subject + ' ' + snippet))) return;
+        const time = new Date(Number(message.internalDate));
+        return { id, threadId: message.threadId, sender: from.slice(0, 200), subject: subject.slice(0, 300), snippet,
+          timestamp: Number.isFinite(time.valueOf()) ? time.toISOString() : null };
+      }));
+      results.push(...batch.flatMap(item => item ? [item] : []));
+    }
+    return results.slice(0, limit);
+  };
+}

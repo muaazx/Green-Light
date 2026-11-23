@@ -1,12 +1,15 @@
 import { createApp } from './app.ts';
 import type { loadConfig } from './config.ts';
-import { createGmailProvider, createGoogleConnectionReader, gmailDatabase } from './email/gmail.ts';
+import { createGmailSearch, createGmailProvider, createGoogleConnectionReader, gmailDatabase } from './email/gmail.ts';
 import { createCalendarBrief, createCalendarReader } from './calendar.ts';
 import { createGoogleOAuth, GoogleTokenError } from './email/google-oauth.ts';
 import { createTwilioSender } from './sms/twilio.ts';
 import { createDraftingProvider } from './llm/provider.ts';
 import { createGmailClassifier, createGmailReviser } from './llm/gmail-intent.ts';
 import { supabaseWorkflowRpc } from './supabase.ts';
+import { quickDeskAssistant } from './whatsapp/assistant.ts';
+import { assistantData } from './whatsapp/chat-data.ts';
+import { chatStorage } from './whatsapp/chat-storage.ts';
 import { whatsappWindowStore } from './whatsapp/templates.ts';
 import { createWhatsAppSender } from './whatsapp/cloud.ts';
 import { recipientStore } from './recipients.ts';
@@ -123,11 +126,54 @@ export function createBackend(
     }
     return true;
   }
+  const chat = whatsapp && config.assistantGemini && chatStorage(config.supabase, transport);
+  const answer = quickDeskAssistant(config.assistantGemini, transport, ownerLanguage);
+  const emailSearch = googleReader && createGmailSearch(googleReader, transport);
+  async function integrationHealth() {
+    const [gmailState, calendarState, linkedState] = await Promise.allSettled([
+      googleReader?.('gmail'), googleReader?.('calendar'), linkedDb?.profile(),
+    ]);
+    const state = (result: PromiseSettledResult<unknown>) =>
+      result.status === 'rejected' ? 'unavailable' : result.value ? 'connected' : 'disconnected';
+    const linked = linkedState.status === 'fulfilled' ? linkedState.value : undefined;
+    return { gmail: state(gmailState), calendar: state(calendarState),
+      linkedin: linked && Date.parse(linked.linkedin_expires_at) <= Date.now() ? 'expired' : state(linkedState) };
+  }
+  async function runChat() {
+    if (!chat || !whatsapp) return;
+    const owner = (await recipients.resolve()).whatsapp?.slice(1);
+    if (!owner) return;
+    const job = await chat.claim(owner);
+    if (!job) return;
+    try {
+      const data = assistantData({
+        timezone: config.calendar.timezone, store: chat, calendar: calendarReader, email: emailSearch,
+        activityCounts: prefs.snapshot, health: integrationHealth,
+      }, owner);
+      const body = await answer(job.content, await chat.history(owner), data, async action => {
+        if ((await recipients.resolve()).whatsapp?.slice(1) !== owner) return { status: 'recipient_changed' };
+        if (action === 'dismiss_all_drafts') return prefs.dismiss(job.source_id, owner);
+        if (action === 'send_schedule_brief') {
+          return { status: await calendar?.send(new Date(), 'assistant:' + job.source_id, owner) ? 'sent' : 'unavailable' };
+        }
+        const result = await whatsappState.command(owner, job.source_id, 'pending', null, true);
+        if (result.status === 'queued') wakeRequested = true;
+        return result;
+      });
+      await whatsapp.sendTextToOwner(body, owner);
+      await chat.reply(owner, job.source_id, body);
+      await chat.complete(owner, job.id, 'done');
+    } catch {
+      await chat.complete(owner, job.id, 'failed');
+      console.warn('Quick Desk WhatsApp chat delivery could not be confirmed');
+    } finally { wakeRequested = true; }
+  }
   const isClear = (text: string | undefined) => /^(?:clear|vider|tout\s+ignorer)$/iu.test(text?.trim() ?? '');
 
   const server = createApp(config, transport, undefined, {
     whatsappWindow: {
       inbound: whatsappState.touch,
+      text: chat ? chat.observe : undefined,
       async template(owner, id, action, context) {
         if (!whatsapp) return;
         const result = await whatsappState.command(owner, id, action, context);
@@ -191,6 +237,18 @@ export function createBackend(
           console.error('Quick Desk could not send the requested Calendar brief');
         }
       }
+      if (result === 'ignored' && chat && event.action === 'revision' && event.body.trim() &&
+          !await gmailDb?.revisionSeen(event.messageId) && !await store.emailEditContext(event.context)) {
+        const owner = (await recipients.resolve()).whatsapp?.slice(1);
+        if (owner) {
+          await chat.enqueue(owner, event.messageId);
+          if (running) {
+            wakeRequested = true;
+            if (!polling) schedulePoll();
+          }
+          return 'assistant_queued';
+        }
+      }
       if (running && (result === 'recorded' || result === 'already_approved' || result === 'already_rejected')) {
         wakeRequested = true;
         if (!polling) schedulePoll();
@@ -206,6 +264,7 @@ export function createBackend(
     polling = true;
     try {
       await Promise.all([
+        runChat().catch(() => console.warn('Quick Desk WhatsApp chat queue unavailable')),
         workflow.runCycle().catch(() => console.error('Quick Desk worker cycle failed')),
         calendar?.daily().catch(() => console.error('Quick Desk could not send the daily Calendar brief')),
         social?.run().catch(() => console.error('Quick Desk LinkedIn worker cycle failed')),

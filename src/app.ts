@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { loadConfig } from './config.ts';
 import { supabaseReady } from './supabase.ts';
@@ -7,6 +8,8 @@ import type { alertStorage } from './alerts.ts';
 import type { createGoogleOAuth } from './email/google-oauth.ts';
 import { createDashboard, type DashboardConnections } from './dashboard/dashboard.ts';
 import type { recipientStore } from './recipients.ts';
+
+const brandMark = readFileSync(new URL('../public/quickdesk-mark.svg', import.meta.url));
 
 export function createApp(
   config: ReturnType<typeof loadConfig>,
@@ -24,6 +27,17 @@ export function createApp(
   return createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', 'http://localhost');
+      if (url.pathname === '/assets/quickdesk-mark.svg' && (req.method === 'GET' || req.method === 'HEAD')) {
+        res.writeHead(200, {
+          'Content-Type': 'image/svg+xml', 'Content-Length': brandMark.length,
+          'Cache-Control': 'public, max-age=3600', 'X-Content-Type-Options': 'nosniff',
+        }).end(req.method === 'HEAD' ? undefined : brandMark);
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/') {
+        res.writeHead(302, { Location: '/dashboard' }).end();
+        return;
+      }
       if (['/privacy', '/terms', '/login', '/logout', '/dashboard', '/connect', '/dashboard/integrations/google/connect', '/dashboard/integrations/google/disconnect',
         '/oauth/google/calendar/start', '/dashboard/integrations/calendar/disconnect', '/dashboard/integrations/calendar/send-brief',
         '/oauth/linkedin/start', '/oauth/linkedin/callback', '/dashboard/integrations/linkedin/disconnect',
@@ -52,7 +66,7 @@ export function createApp(
       }
       res.writeHead(404).end();
     } catch {
-      console.error('Greenline could not process a request');
+      console.error('Quick Desk could not process a request');
       if (!res.headersSent) res.writeHead(500);
       res.end();
     }

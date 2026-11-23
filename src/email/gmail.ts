@@ -294,7 +294,7 @@ export function createGmailProvider(config: GoogleConfig, db: GmailPollDatabase,
             receivedAt: receivedAt.toISOString(),
           });
         } catch {
-          console.error('Greenline could not read a Gmail inbox message');
+          console.error('Quick Desk could not read a Gmail inbox message');
         }
       }
       cursor = typeof list.nextPageToken === 'string' ? list.nextPageToken : undefined;

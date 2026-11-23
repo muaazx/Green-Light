@@ -30,7 +30,7 @@ test('public legal notices default to French, translate to English, and show ver
       assert.match(html, /data@example.test/);
       assert.match(html, /Example &amp; Co/);
       assert.match(html, /href="\/login"/);
-      assert.match(html, /class="mark"[^>]*><svg/);
+      assert.match(html, /<img class="mark" src="[/]assets[/]quickdesk-mark.svg"/);
       if (path === '/terms') assert.match(html, /12345678901234/);
     }
   }
@@ -153,6 +153,10 @@ test('dashboard Gmail and Calendar controls and signed agenda commands work behi
   });
   assert.equal((await get('/dashboard')).headers.get('location'), '/login');
   assert.equal((await get('/connect')).headers.get('location'), '/login');
+  assert.equal((await get('/')).headers.get('location'), '/dashboard');
+  const icon = await get('/assets/quickdesk-mark.svg');
+  assert.equal(icon.headers.get('content-type'), 'image/svg+xml');
+  assert.match(await icon.text(), /aria-label="Quick Desk"/);
   const signIn = await (await get('/login')).text();
   assert.match(signIn, /href="\/privacy".*href="\/terms"/s);
   assert.match(await (await get('/privacy')).text(), /privacy@greenline.app/);
@@ -172,6 +176,11 @@ test('dashboard Gmail and Calendar controls and signed agenda commands work behi
   assert.equal((await get('/dashboard', session + 'x')).headers.get('location'), '/login');
   assert.equal((await get('/connect', session)).headers.get('location'), '/dashboard');
   const disconnected = await (await get('/dashboard', session)).text();
+  for (const html of [signIn, disconnected, await (await get('/privacy')).text(), await (await get('/terms')).text()]) {
+    assert.match(html, /<title>[^<]+[|] Quick Desk<[/]title>/);
+    assert.match(html, /rel="icon" href="[/]assets[/]quickdesk-mark.svg"/);
+    assert.match(html, /<span>Quick Desk<[/]span>/);
+  }
   assert.match(disconnected, /href="\/privacy".*href="\/terms"/s);
   assert.match(await (await get('/terms?lang=en', session)).text(), /href="\/dashboard">Back to Dashboard/);
   assert.match(disconnected, />Disconnected</);

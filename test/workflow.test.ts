@@ -326,7 +326,7 @@ test('urgent email intake sends one Twilio alert, persists its SID, and reports 
   }
   await workflow.runCycle();
   assert.equal(messages.length, 2);
-  assert.match(messages[0], /GREENLINE URGENT.*client@example.test.*Possible leak or flooding/);
+  assert.match(messages[0], /Quick Desk — URGENT.*client@example.test.*Possible leak or flooding/);
   assert.ok(messages[0].length < 320);
   assert.deepEqual((await db.query("select status, provider_message_id from public.delivery_jobs where kind = 'urgent_sms' order by created_at")).rows,
     [{ status: 'sent', provider_message_id: sid }, { status: 'failed', provider_message_id: null }]);
@@ -660,7 +660,7 @@ test('a definitive Gmail rejection queues exactly one failure receipt', async t 
   await tap(sent[0], 'Approve', 'failed-reply-approval');
   await workflow.runCycle();
   assert.equal(replies.length, 1);
-  assert.deepEqual(receipts, ['⚠️ *Email could not be sent* to Fictional Client (client@example.test) (Re: Repair inquiry). Check Gmail in Greenline.']);
+  assert.deepEqual(receipts, ['⚠️ *Email could not be sent* to Fictional Client (client@example.test) (Re: Repair inquiry). Check Gmail in Quick Desk.']);
   assert.deepEqual((await db.query("select status from public.delivery_jobs where kind = 'email_reply'")).rows, [{ status: 'failed' }]);
 });
 

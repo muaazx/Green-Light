@@ -60,7 +60,7 @@ function reviewCard(draft: Draft, copy: ReturnType<typeof messages>): ReviewCard
 export function createWorkflow(
   store: WorkflowStore,
   providers: WorkflowProviders,
-  reportIssue: (issue: WorkflowIssue) => void = issue => console.error('Greenline workflow issue', issue),
+  reportIssue: (issue: WorkflowIssue) => void = issue => console.error('Quick Desk workflow issue', issue),
   drafter: DraftingProvider = stubDrafter,
   gmailTriage?: {
     classify?: GmailClassifier;
@@ -162,7 +162,7 @@ export function createWorkflow(
           kind: 'urgent', params: [sender, french ? 'Urgence' : 'Urgent', reason], inquiryJobId: job.id,
         });
       const [smsResult, whatsappResult] = await Promise.allSettled([sms, notice]);
-      if (whatsappResult.status === 'rejected') console.warn('Greenline urgent WhatsApp alert could not be delivered');
+      if (whatsappResult.status === 'rejected') console.warn('Quick Desk urgent WhatsApp alert could not be delivered');
       if (!sms) throw new DeliveryRejected('Urgent SMS provider is disabled');
       if (smsResult.status === 'rejected') throw smsResult.reason;
       return smsResult.value!;

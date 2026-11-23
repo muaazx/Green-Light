@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import type { loadConfig } from '../config.ts';
 import type { Recipients } from '../recipients.ts';
 import { integrationIcons } from './integration-icons.ts';
@@ -36,12 +35,11 @@ h1 { font: 700 1.5rem/1.25 var(--heading); letter-spacing: -.025em; }
 .top, .top-actions, .brand, .card-head, .card-heading, .actions, .phone-buttons { display: flex; align-items: center; gap: 10px; }
 .top { justify-content: space-between; min-height: 56px; padding-block: 4px; }
 .workspace .top { padding-block: 14px; }
-.brand { min-width: 0; font: 700 .94rem/1.25 var(--heading); }
+.brand { min-width: 0; white-space: nowrap; font: 700 .94rem/1.25 var(--heading); }
 .top-actions { flex-shrink: 0; }
 .top-actions .pill, .top-actions .button { white-space: nowrap; }
 .status-short { display: none; }
-.mark { display: block; flex: 0 0 32px; width: 32px; height: 32px; }
-.mark svg { display: block; width: 100%; height: 100%; }
+.mark { display: block; flex: 0 0 42px; width: 42px; height: 36px; object-fit: contain; }
 .intro { margin-bottom: 18px; }
 .intro p, .subtitle, .login p { margin-top: 4px; color: var(--muted); font-size: .875rem; line-height: 1.5; }
 .grid, .summary { display: grid; }
@@ -126,7 +124,7 @@ h1 { font: 700 1.5rem/1.25 var(--heading); letter-spacing: -.025em; }
 @media (max-width: 520px) {
   .workspace .top { padding: 12px 16px; gap: 8px; flex-wrap: nowrap; }
   .top-actions, .brand { gap: 8px; }
-  .mark { flex-basis: 28px; width: 28px; height: 28px; }
+  .mark { flex-basis: 38px; width: 38px; height: 32px; }
   .workspace .top .button { padding: 7px 12px; font-size: 13px; }
   .intro h1 { font-size: 21px; }
   .intro p { max-width: 100%; overflow-wrap: break-word; }
@@ -170,15 +168,15 @@ function escape(value: string) {
 
 function page(title: string, body: string, language: LegalLanguage = 'en', bodyClass = '') {
   return `<!doctype html><html lang="${language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${title} | Greenline</title>
+  <link rel="icon" href="/assets/quickdesk-mark.svg" type="image/svg+xml">
+  <title>${title} | Quick Desk</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=Plus+Jakarta+Sans:wght@600;700&amp;display=swap">
   <style>${styles}</style></head><body${bodyClass ? ` class="${bodyClass}"` : ''}>${body}</body></html>`;
 }
 
-const brandMark = readFileSync(new URL('../../assets/brand/greenline-mark.svg', import.meta.url), 'utf8');
-const brand = `<div class="brand"><span class="mark" aria-hidden="true">${brandMark}</span>Greenline</div>`;
+const brand = `<div class="brand"><img class="mark" src="/assets/quickdesk-mark.svg" alt="" width="42" height="36"><span>Quick Desk</span></div>`;
 const legalLabels = {
   fr: { privacy: 'Politique de confidentialité', terms: 'Conditions générales d’utilisation et mentions légales' },
   en: { privacy: 'Privacy Policy', terms: 'Terms of Service & Legal Notices' },
@@ -210,7 +208,7 @@ export function legalPage(kind: LegalKind, language: LegalLanguage, signedIn: bo
 }
 
 export function loginPage(error?: string) {
-  return page('Sign in', `<div class="login-shell"><main class="login">${brand}<h1>Sign in</h1><p>Manage your Greenline connections.</p>
+  return page('Sign in', `<div class="login-shell"><main class="login">${brand}<h1>Sign in</h1><p>Manage your Quick Desk connections.</p>
   ${error ? `<div class="flash warn" role="alert">${escape(error)}</div>` : ''}
   <form method="post" action="/login"><label for="password">Owner password</label>
   <input id="password" name="password" type="password" autocomplete="current-password" required>
@@ -267,7 +265,7 @@ export function dashboardPage({ config, systemReady, mailbox, canConnect, canSen
     : query.error === 'calendar_disconnect' ? 'Google Calendar could not be disconnected. Try again.'
     : query.error === 'calendar' ? 'Google Calendar authorization did not complete. Try again.'
     : query.error === 'disconnect' ? 'Gmail could not be disconnected. Try again.'
-    : query.error === 'mailbox' ? 'Choose the Gmail mailbox configured for Greenline.'
+    : query.error === 'mailbox' ? 'Choose the Gmail mailbox configured for Quick Desk.'
     : query.error === 'google' ? 'Gmail authorization did not complete. Try again.' : '';
   const gmailBadge = mailbox?.unavailable ? pill('Unavailable', 'warn') : mailbox?.email ? pill('Connected', 'good') : pill('Disconnected');
   const gmailActions = canConnect
@@ -340,7 +338,7 @@ export function dashboardPage({ config, systemReady, mailbox, canConnect, canSen
     : pill('<span class="status-long">System unavailable</span><span class="status-short">Offline</span>', 'warn');
   return page('Control Center', `<header class="masthead"><div class="workspace-shell top">${brand}<div class="top-actions">
   ${headerStatus}${form('/logout', 'Sign Out')}</div></div></header>
-  <main class="workspace-shell workspace-main"><section class="intro"><h1>Your Connected Apps</h1><p>Manage the tools Greenline uses to help you each day.</p></section>
+  <main class="workspace-shell workspace-main"><section class="intro"><h1>Your Connected Apps</h1><p>Manage the tools Quick Desk uses to help you each day.</p></section>
   ${flash ? `<div class="flash ${query.error ? 'warn' : 'good'}" role="status">${flash}</div>` : ''}
   <dl class="summary" aria-label="Integration overview">
     <div><dt>Connected apps</dt><dd>${connectedApps} Active ${connectedApps ? '<span class="indicator" aria-hidden="true">●</span>' : ''}</dd></div>
@@ -369,7 +367,7 @@ export function dashboardPage({ config, systemReady, mailbox, canConnect, canSen
   }
   document.querySelectorAll('[data-disconnect]').forEach(function(form){
     form.addEventListener('submit',function(event){
-      if(!window.confirm('Disconnect this integration from Greenline?')) event.preventDefault();
+      if(!window.confirm('Disconnect this integration from Quick Desk?')) event.preventDefault();
     });
   });
   const phoneForm = document.getElementById('phone-form');

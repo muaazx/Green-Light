@@ -59,7 +59,7 @@ export function createGoogleOAuth(config: GoogleConfig, store: GmailConnections,
     );
     if (req.method !== 'GET' && !fromDashboard) return res.writeHead(405, { Allow: 'GET' }).end();
     if (!fromDashboard && url.pathname !== '/oauth/google/callback' && !equal(req.headers.authorization ?? '', password)) {
-      return res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Greenline Gmail"' }).end();
+      return res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Quick Desk Gmail"' }).end();
     }
     if (url.pathname === '/oauth/google/status') {
       const connection = await store.read();
@@ -111,7 +111,7 @@ export function createGoogleOAuth(config: GoogleConfig, store: GmailConnections,
       const { emailAddress } = await response.json();
       if (typeof emailAddress !== 'string' || emailAddress.toLowerCase() !== config.email) {
         if (dashboard) return res.writeHead(303, { Location: '/dashboard?error=mailbox' }).end();
-        return res.writeHead(403).end('This Gmail mailbox is not configured for Greenline.');
+        return res.writeHead(403).end('This Gmail mailbox is not configured for Quick Desk.');
       }
       const previous = await store.read();
       const calendarConnected = mode === 'calendar' || previous?.calendarConnected === true;

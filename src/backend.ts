@@ -31,7 +31,7 @@ export function createBackend(
   { providers, transport = fetch, reportIssue, pollIntervalMs = 30_000 }: BackendOptions = {},
 ) {
   if (!config.supabase) {
-    if (providers) throw new Error('Configure Supabase before starting the Greenline worker');
+    if (providers) throw new Error('Configure Supabase before starting the Quick Desk worker');
     return createApp(config, transport);
   }
 
@@ -115,7 +115,7 @@ export function createBackend(
     if (result.status === 'editing') return false;
     if (result.status === 'dismissed') {
       await whatsapp.sendTextToOwner(copy.pendingCleared(result.count ?? 0), owner)
-        .catch(() => console.warn('Greenline dismissal confirmation could not be sent'));
+        .catch(() => console.warn('Quick Desk dismissal confirmation could not be sent'));
       if (running) {
         wakeRequested = true;
         if (!polling) schedulePoll();
@@ -156,7 +156,7 @@ export function createBackend(
           case 'ack': text = '👍 Parfait, bonne intervention !'; break;
         }
         if (text) await whatsapp.sendTextToOwner(text, owner).catch(() =>
-          console.warn('Greenline could not send a WhatsApp template command response', { action }));
+          console.warn('Quick Desk could not send a WhatsApp template command response', { action }));
       },
     },
     handleSocialEvent: social && (async event => {
@@ -188,7 +188,7 @@ export function createBackend(
             return 'brief_sent';
           }
         } catch {
-          console.error('Greenline could not send the requested Calendar brief');
+          console.error('Quick Desk could not send the requested Calendar brief');
         }
       }
       if (running && (result === 'recorded' || result === 'already_approved' || result === 'already_rejected')) {
@@ -200,16 +200,16 @@ export function createBackend(
   }, googleOAuth, gmailDb?.connections, calendar && calendar.send, recipients, linkedOAuth, prefs);
   if (!whatsapp && !sms && !providers) return server;
   if (!Number.isFinite(pollIntervalMs) || pollIntervalMs < 1000) {
-    throw new Error('Greenline polling interval must be at least one second');
+    throw new Error('Quick Desk polling interval must be at least one second');
   }
   async function poll() {
     polling = true;
     try {
       await Promise.all([
-        workflow.runCycle().catch(() => console.error('Greenline worker cycle failed')),
-        calendar?.daily().catch(() => console.error('Greenline could not send the daily Calendar brief')),
-        social?.run().catch(() => console.error('Greenline LinkedIn worker cycle failed')),
-        alerts.run().catch(() => console.error('Greenline operations alert cycle failed')),
+        workflow.runCycle().catch(() => console.error('Quick Desk worker cycle failed')),
+        calendar?.daily().catch(() => console.error('Quick Desk could not send the daily Calendar brief')),
+        social?.run().catch(() => console.error('Quick Desk LinkedIn worker cycle failed')),
+        alerts.run().catch(() => console.error('Quick Desk operations alert cycle failed')),
         readGoogle && gmailDb ? gmailDb.connections.read().then(async saved => {
           if (!saved || Date.parse(saved.expiresAt) > Date.now() + 60000) return;
           if (saved.gmailEnabled !== false) await readGoogle('gmail');

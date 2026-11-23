@@ -34,7 +34,7 @@ test('operations reminders, pending approvals, recap, and health alerts deduplic
     ];
   const dependencies: Parameters<typeof createOperationsAlerts>[1] = {
     owner: async () => '15550100001', calendar,
-    whatsapp: async text => { if (text.includes('LinkedIn in Greenline:')) throw new DeliveryRejected('fixture'); sent.push(text); },
+    whatsapp: async text => { if (text.includes('LinkedIn in Quick Desk:')) throw new DeliveryRejected('fixture'); sent.push(text); },
     sms: async text => { sms.push(text); },
     linkedin: async () => ({ generation: 'fixture', linkedin_expires_at: '2026-11-23T17:00:00Z' }),
     store: {

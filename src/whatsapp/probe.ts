@@ -15,7 +15,7 @@ async function sendProbe() {
     text: messages(messageLanguage(config.calendar.language)).sandboxProbe,
     buttons: probeButtons,
   });
-  console.log('Meta accepted the probe. Tap a button and check the Greenline server log.');
+  console.log('Meta accepted the probe. Tap a button and check the Quick Desk server log.');
 }
 
 try {

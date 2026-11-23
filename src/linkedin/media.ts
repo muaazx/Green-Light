@@ -116,7 +116,7 @@ export async function downloadPostMedia(config: WhatsAppSendConfig, mediaId: str
   if (!rule) throw new MediaRejected('Unsupported attachment. Send a JPEG, PNG or WebP image, an H.264 MP4 video, a PDF, or a WhatsApp voice note.');
   const [type, max, extension] = rule;
   if (type === 'video' && mime !== 'video/mp4' && !ffmpeg) {
-    throw new MediaRejected('Please export your video as H.264 MP4 under 40 MB. MOV and WebM require video conversion on Greenline.');
+    throw new MediaRejected('Please export your video as H.264 MP4 under 40 MB. MOV and WebM require video conversion on Quick Desk.');
   }
   if (!(Number(data.file_size) > 0) || Number(data.file_size) > max * mib) {
     throw new MediaRejected(`Please resend as a ${extension.toUpperCase()} file no larger than ${max} MB.`);

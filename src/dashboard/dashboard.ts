@@ -59,7 +59,7 @@ export function createDashboard(
 
   app.use((_req, res, next) => {
     res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'same-origin', 'X-Content-Type-Options': 'nosniff' });
-    res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+    res.set('Content-Security-Policy', "default-src 'none'; img-src 'self'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
     next();
   });
   const form = express.urlencoded({ extended: false, limit: '4kb' });
@@ -80,7 +80,7 @@ export function createDashboard(
     return res.status(password ? 200 : 503).send(loginPage(password ? undefined : 'Dashboard login is not configured.'));
   });
   app.post('/login', form, (req, res) => {
-    if (!sameOrigin(req)) return res.status(403).send(loginPage('Open the Greenline sign-in page and try again.'));
+    if (!sameOrigin(req)) return res.status(403).send(loginPage('Open the Quick Desk sign-in page and try again.'));
     const submitted = typeof req.body?.password === 'string' ? req.body.password.trim() : undefined;
     if (!password) return res.status(503).send(loginPage('Dashboard login is not configured.'));
     if (typeof submitted !== 'string' || !equal(sign('password', submitted), sign('password', password))) {
@@ -110,7 +110,7 @@ export function createDashboard(
       alerts?.preferences().catch(() => undefined),
     ]);
     const nonce = randomBytes(18).toString('base64');
-    res.set('Content-Security-Policy', `default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'nonce-${nonce}'; form-action 'self' https://accounts.google.com; frame-ancestors 'none'; base-uri 'none'`);
+    res.set('Content-Security-Policy', `default-src 'none'; img-src 'self'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'nonce-${nonce}'; form-action 'self' https://accounts.google.com; frame-ancestors 'none'; base-uri 'none'`);
     res.send(dashboardPage({
       config, systemReady, mailbox, nonce, csrf: res.locals.csrf, canConnect: !!googleOAuth, canSendBrief: !!sendBrief, query: req.query,
       phones, canManagePhones: !!recipients && phones !== null,
@@ -131,7 +131,7 @@ export function createDashboard(
   const linkedinStateLifetime = 600000;
   const linkedExchanges = new Map<string, Promise<void>>();
   const linkedFailure = '/dashboard?error=linkedin_oauth';
-  const reportLinkedInFailure = (stage: string) => console.warn('Greenline LinkedIn OAuth failed', { stage });
+  const reportLinkedInFailure = (stage: string) => console.warn('Quick Desk LinkedIn OAuth failed', { stage });
   app.get('/oauth/linkedin/start', (req, res) => {
     if (!linkedin) {
       reportLinkedInFailure('missing_linkedin_config');
@@ -247,7 +247,7 @@ export function createDashboard(
     try {
       if (await sendBrief?.()) return res.redirect(303, '/dashboard?brief_sent=calendar');
     } catch {
-      console.error('Greenline could not send the dashboard Calendar brief');
+      console.error('Quick Desk could not send the dashboard Calendar brief');
     }
     return res.redirect(303, '/dashboard?error=brief');
   });

@@ -14,13 +14,13 @@ try {
   const created = await workflow.ingest({
     id,
     threadId: id,
-    sender: 'Greenline Demo <review@example.test>',
-    subject: 'Greenline test quote request',
+    sender: 'Quick Desk Demo <review@example.test>',
+    subject: 'Quick Desk test quote request',
     body: 'Could you send a quote for a fictional flooring job?',
     receivedAt: new Date().toISOString(),
   });
   if (!created) throw new Error('A review already exists for this test message');
-  console.log(`Queued test draft ${id}. The running Greenline worker will send the WhatsApp review.`);
+  console.log(`Queued test draft ${id}. The running Quick Desk worker will send the WhatsApp review.`);
 } catch (error) {
   console.error(error instanceof Error ? error.message : 'Could not queue a WhatsApp test draft');
   process.exitCode = 1;

@@ -56,7 +56,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     throw new Error('Configure SUPABASE_URL and SUPABASE_SECRET_KEY together');
   }
   if (url && !/^https:\/\/[a-z0-9]+\.supabase\.co\/?$/i.test(url)) {
-    throw new Error('SUPABASE_URL must be the HTTPS URL of the Greenline Supabase project');
+    throw new Error('SUPABASE_URL must be the HTTPS URL of the Quick Desk Supabase project');
   }
   if (secretKey && !secretKey.startsWith('sb_secret_')) {
     throw new Error('SUPABASE_SECRET_KEY must be a Supabase server secret key');
@@ -102,7 +102,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   return {
     host: env.HOST?.trim() || '127.0.0.1',
     legal: {
-      entity: env.LEGAL_ENTITY_NAME?.trim() || 'Greenline',
+      entity: env.LEGAL_ENTITY_NAME?.trim() || 'Quick Desk',
       email: env.LEGAL_CONTACT_EMAIL?.trim(),
       address: env.LEGAL_ENTITY_ADDRESS?.trim() || 'France',
       siret: env.LEGAL_SIRET?.trim(),

@@ -22,7 +22,7 @@ export function alertStorage(config: SupabaseConfig, transport = fetch) {
       headers: { apikey: config.secretKey, 'Content-Type': 'application/json', ...(prefer ? { Prefer: prefer } : {}) },
       body: body && JSON.stringify(body),
     });
-    if (!response.ok) throw new Error('Greenline alert storage request failed');
+    if (!response.ok) throw new Error('Quick Desk alert storage request failed');
     return (response.status === 204 ? undefined : await response.json()) as T;
   }
   return {
@@ -71,7 +71,7 @@ export function createOperationsAlerts(config: { timezone: string; language: Mes
   let recapDay: string | undefined;
   async function sendOnce(key: string, text: string, notice?: UtilityNotice) {
     if (!deps.whatsapp || !await deps.store.claim(key)) return false;
-    await deps.whatsapp(text, notice).catch(() => console.warn('Greenline operations alert could not be delivered'));
+    await deps.whatsapp(text, notice).catch(() => console.warn('Quick Desk operations alert could not be delivered'));
     return true;
   }
   async function health(integration: string, generation: string) {
@@ -89,13 +89,13 @@ export function createOperationsAlerts(config: { timezone: string; language: Mes
       } catch (error) {
         // An ambiguous provider response may already have delivered the WhatsApp alert.
         if (!(error instanceof DeliveryRejected) || !fallback) {
-          console.warn('Greenline integration alert could not be confirmed', { integration });
+          console.warn('Quick Desk integration alert could not be confirmed', { integration });
           return;
         }
       }
     }
     await fallback?.(copy.reconnect(integration, config.dashboard, true)).catch(() =>
-      console.warn('Greenline integration SMS could not be delivered', { integration }));
+      console.warn('Quick Desk integration SMS could not be delivered', { integration }));
   }
   async function remind(now: Date, lead: number) {
     const start = now.valueOf();
@@ -127,7 +127,7 @@ export function createOperationsAlerts(config: { timezone: string; language: Mes
     if (!owner) return;
     const preferences = await deps.store.preferences();
     if (preferences.pre_job_alerts_enabled) {
-      await remind(now, preferences.pre_job_lead_minutes).catch(() => console.warn('Greenline appointment check failed'));
+      await remind(now, preferences.pre_job_lead_minutes).catch(() => console.warn('Quick Desk appointment check failed'));
     }
     const day = calendarDay(now, config.timezone);
     const recapDue = preferences.eod_recap_enabled && day.hour >= preferences.eod_recap_hour && recapDay !== day.date;

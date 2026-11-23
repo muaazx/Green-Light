@@ -32,7 +32,7 @@ export function supabaseWorkflowRpc(config: SupabaseConfig, transport = fetch): 
       redirect: 'error',
       signal: AbortSignal.timeout(procedure === 'greenline_owner_event' ? 3000 : 8000),
     });
-    if (!response.ok) throw new Error(`Greenline database operation failed (${procedure}, ${response.status})`);
+    if (!response.ok) throw new Error(`Quick Desk database operation failed (${procedure}, ${response.status})`);
     return response.json();
   };
 }

@@ -36,8 +36,8 @@ export function messages(language: MessageLanguage) {
       if (receipt.startsWith('Sent reply to ')) return pick(
         `✅ *Email envoyé* à ${recipient} (${subject}).`, `✅ *Email sent* to ${recipient} (${subject}).`);
       if (receipt.startsWith('Failed to send')) return pick(
-        `⚠️ *Email non envoyé* à ${recipient} (${subject}). Vérifiez Gmail dans Greenline.`,
-        `⚠️ *Email could not be sent* to ${recipient} (${subject}). Check Gmail in Greenline.`);
+        `⚠️ *Email non envoyé* à ${recipient} (${subject}). Vérifiez Gmail dans Quick Desk.`,
+        `⚠️ *Email could not be sent* to ${recipient} (${subject}). Check Gmail in Quick Desk.`);
       if (receipt.startsWith('Draft discarded')) return this.discarded;
       return receipt.includes('approved') ? pick('✅ Ce brouillon a déjà été approuvé.', '✅ This draft was already approved.')
         : pick('🗑️ Ce brouillon a déjà été écarté.', '🗑️ This draft was already discarded.');
@@ -60,8 +60,8 @@ export function messages(language: MessageLanguage) {
       '✏️ *What would you like to send?*\nPaste your exact reply (up to 400 characters).'),
     mediaReceived: pick('⏳ *Pièce jointe reçue !* Je la consulte et prépare votre brouillon LinkedIn.',
       '⏳ *Got your attachment!* I’m reviewing it and preparing your LinkedIn draft.'),
-    sandboxProbe: pick('👋 *Test Greenline* — appuyez sur un bouton pour vérifier la connexion.',
-      '👋 *Greenline test* — tap any button to check the connection.'),
+    sandboxProbe: pick('👋 *Test Quick Desk* — appuyez sur un bouton pour vérifier la connexion.',
+      '👋 *Quick Desk test* — tap any button to check the connection.'),
     mediaProblem: (detail: string) => pick('Je n’ai pas pu préparer la pièce jointe. Réessayez avec une image ou une note vocale de 8 Mo maximum, ou un MP4 H.264 ou PDF de 40 Mo maximum.', detail),
     published: pick('✅ *Publié sur LinkedIn !* Votre publication est en ligne.', '✅ *Published to LinkedIn!* Your post is now live.'),
     withoutPhoto: pick('✅ *Publié sur LinkedIn*, sans la photo. LinkedIn n’a pas accepté l’image.',
@@ -72,7 +72,7 @@ export function messages(language: MessageLanguage) {
     linkedinNotice: (kind: 'duplicate' | 'limit' | 'busy' | 'review' | 'unknown' | 'publish_failed' | 'draft_failed') => ({
       duplicate: pick('Une publication identique a déjà été envoyée ou tentée ces dernières 24 h.', 'A matching post was already published or attempted in the past 24 hours.'),
       limit: pick('Vous avez atteint la limite LinkedIn de cinq publications en 24 h. Réessayez plus tard.', 'You’ve reached the LinkedIn limit of five posts in 24 hours. Try again later.'),
-      busy: pick('LinkedIn est occupé ou déconnecté. Ouvrez Greenline pour vérifier.', 'LinkedIn is busy or disconnected. Check Greenline and try again.'),
+      busy: pick('LinkedIn est occupé ou déconnecté. Ouvrez Quick Desk pour vérifier.', 'LinkedIn is busy or disconnected. Check Quick Desk and try again.'),
       review: pick('Ce brouillon doit être mis à jour. Appuyez sur Edit avant de publier.', 'This draft needs a fresh review. Tap Edit before publishing.'),
       unknown: pick('Publication non confirmée. Vérifiez votre profil avant de réessayer.', 'I couldn’t confirm the post. Check your LinkedIn profile before trying again.'),
       publish_failed: pick('La publication n’a pas abouti. Vérifiez votre connexion LinkedIn.', 'I couldn’t publish this post. Check your LinkedIn connection.'),
@@ -81,17 +81,17 @@ export function messages(language: MessageLanguage) {
     attachment: (kind: string) => kind === 'image' ? pick('Photo jointe si LinkedIn l’accepte.', 'Photo included if LinkedIn accepts it.')
       : kind === 'video' ? pick('Vidéo jointe.', 'Video included.') : kind === 'document' ? pick('PDF joint.', 'PDF included.')
       : kind === 'audio' ? pick('Note vocale utilisée pour un post texte.', 'Voice note used to draft a text-only post.') : '',
-    connect: (url: string) => pick(`Connectez LinkedIn dans Greenline, puis renvoyez votre pièce jointe : ${url}`,
-      `Connect LinkedIn in Greenline, then send your attachment again: ${url}`),
+    connect: (url: string) => pick(`Connectez LinkedIn dans Quick Desk, puis renvoyez votre pièce jointe : ${url}`,
+      `Connect LinkedIn in Quick Desk, then send your attachment again: ${url}`),
     help: pick('👋 *Un coup de main ?*\n• agenda — planning du jour\n• post <note> ou une photo, vidéo ou note vocale — brouillon LinkedIn\n• Répondez à une carte pour reprendre votre brouillon.',
       '👋 *What can I help with?*\n• agenda — today’s schedule\n• post <note> or send a photo, video, or voice note — draft a LinkedIn post\n• Reply to a card to follow up on its draft.'),
     urgentSms(sender: string, summary: string, hasReview: boolean) {
       const follow = hasReview ? pick(' Brouillon prévu sur WhatsApp.', ' Reply card queued for WhatsApp.') : '';
-      return `🚨 GREENLINE ${pick('URGENCE', 'URGENT')}: ${compact(sender, 85)} — ${compact(summary, 115)}.${follow}`;
+      return `🚨 Quick Desk — ${pick('URGENCE', 'URGENT')}: ${compact(sender, 85)} — ${compact(summary, 115)}.${follow}`;
     },
     reconnect: (integration: string, url: string, sms = false) => pick(
-      `${sms ? '⚠️ GREENLINE ALERTE:' : '⚠️ *Connexion à renouveler*'} ${integration} a besoin de vous : ${url}`,
-      `${sms ? '⚠️ GREENLINE ALERT:' : '⚠️ *Connection needs attention*'} Reconnect ${integration} in Greenline: ${url}`),
+      `${sms ? '⚠️ Quick Desk — ALERTE:' : '⚠️ *Connexion à renouveler*'} ${integration} a besoin de vous : ${url}`,
+      `${sms ? '⚠️ Quick Desk — ALERT:' : '⚠️ *Connection needs attention*'} Reconnect ${integration} in Quick Desk: ${url}`),
     job(minutes: number, title: string, time: string, location: string, tight: boolean) {
       return [pick(`📍 *Rendez-vous dans ${minutes} min*`, `📍 *Upcoming Job in ${minutes} min*`),
         `*${pick('Intervention', 'Job')}:* ${title}\n*${pick('Heure', 'Time')}:* ${time}`,

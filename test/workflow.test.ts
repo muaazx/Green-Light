@@ -14,7 +14,7 @@ import { createTwilioSender, loadTwilioConfig } from '../src/sms/twilio.ts';
 import { supabaseWorkflowRpc } from '../src/supabase.ts';
 import { createGmailClassifier } from '../src/llm/gmail-intent.ts';
 import { workflowStore, type IncomingEmail } from '../src/workflow/store.ts';
-import { DeliveryRejected, createWorkflow, testReviewThreadPrefix, type ReviewCard, type WorkflowIssue } from '../src/workflow/workflow.ts';
+import { DeliveryRejected, EmailDeliveryRejected, createWorkflow, testReviewThreadPrefix, type ReviewCard, type WorkflowIssue } from '../src/workflow/workflow.ts';
 
 const appSecret = 'fictional-meta-app-secret';
 const ownerNumber = '15550100123';
@@ -31,7 +31,8 @@ async function localDatabase(t: TestContext, beforeCleanup?: (db: PGlite) => Pro
   for (const migration of ['202611190001_demo_foundation', '202611200001_demo_workflows', '202611200002_whatsapp_edit_prompts',
     '202611210001_gmail_connection', '202611210002_gmail_poll_window', '202611210003_whatsapp_owner_receipts',
     '202611220001_urgent_sms_context', '202611220004_owner_recipients', '202611220005_linkedin',
-    '202611220006_gmail_intent', '202611220007_linkedin_media', '202611230001_operations_alerts', '202611230002_pending_draft_cleanup', '202611230003_whatsapp_templates']) {
+    '202611220006_gmail_intent', '202611220007_linkedin_media', '202611230001_operations_alerts', '202611230002_pending_draft_cleanup',
+    '202611230003_whatsapp_templates', '202611240001_email_delivery_receipts']) {
     const sql = await readFile(new URL(`../supabase/migrations/${migration}.sql`, import.meta.url), 'utf8');
     if (migration === '202611230002_pending_draft_cleanup') await beforeCleanup?.(db);
     await db.exec(sql);
@@ -335,12 +336,12 @@ test('urgent email intake sends one Twilio alert, persists its SID, and reports 
   assert.ok(!JSON.stringify(issues).includes(config.token) && !JSON.stringify(issues).includes(config.to));
 });
 
-async function setup(t: TestContext, fixtures: IncomingEmail[], rejectSms?: Error, rejectEmail?: Error) {
+async function setup(t: TestContext, fixtures: IncomingEmail[], rejectSms?: Error, rejectEmail?: Error, language: 'fr' | 'en' = 'en') {
   const { db, supabase, transport } = await localDatabase(t);
   const sent: { id: string; card: ReviewCard }[] = [];
   const prompts: { id: string; text: string }[] = [];
   const receipts: string[] = [];
-  const replies: { threadId: string; raw: string }[] = [];
+  const replies: { threadId?: string; raw: string }[] = [];
   const order: string[] = [];
   const issues: WorkflowIssue[] = [];
   const workflow = createWorkflow(workflowStore(supabaseWorkflowRpc(supabase, transport)), {
@@ -372,7 +373,7 @@ async function setup(t: TestContext, fixtures: IncomingEmail[], rejectSms?: Erro
       if (rejectSms) throw rejectSms;
       return 'sms-1';
     },
-  }, issue => issues.push(issue));
+  }, issue => issues.push(issue), undefined, undefined, language);
 
   const config = loadConfig({
     META_APP_SECRET: appSecret, META_WEBHOOK_VERIFY_TOKEN: 'fictional-verify',
@@ -620,7 +621,8 @@ test('quote intake, owner editing, fresh approval, Gmail delivery and replay pro
 
 test('water leak alerts the owner once before review and rejection sends no client reply', async t => {
   const { db, workflow, sent, replies, receipts, tap, order } = await setup(t, [{
-    ...fixture, id: 'other-1', threadId: 'thread-2', subject: 'Thanks for your time', body: 'I appreciate the visit.',
+    ...fixture, id: 'other-1', threadId: 'thread-2', internetMessageId: '<other@example.test>',
+    subject: 'Thanks for your time', body: 'I appreciate the visit.',
   }, {
     ...fixture, id: 'urgent-1', threadId: 'thread-3', subject: 'Quote for a water leak',
     body: 'Water is leaking from a pipe.',
@@ -654,15 +656,62 @@ test('water leak alerts the owner once before review and rejection sends no clie
 test('a definitive Gmail rejection queues exactly one failure receipt', async t => {
   const { db, workflow, sent, replies, receipts, tap } = await setup(t, [{
     ...fixture, id: 'failed-reply', threadId: 'failed-thread', subject: 'Repair inquiry', body: 'Could you help?',
-  }], undefined, new DeliveryRejected('Gmail rejected the reply'));
+  }], undefined, new EmailDeliveryRejected('gmail_rejected'), 'fr');
   await workflow.runCycle();
   await tap(sent[0], 'Approve', 'failed-reply-approval');
   await workflow.runCycle();
   await tap(sent[0], 'Approve', 'failed-reply-approval');
   await workflow.runCycle();
   assert.equal(replies.length, 1);
-  assert.deepEqual(receipts, ['⚠️ *Email could not be sent* to Fictional Client (client@example.test) (Re: Repair inquiry). Check Gmail in Quick Desk.']);
+  assert.deepEqual(receipts, ["⚠️ Impossible d'envoyer l'e-mail : Gmail a refusé l’envoi."]);
   assert.deepEqual((await db.query("select status from public.delivery_jobs where kind = 'email_reply'")).rows, [{ status: 'failed' }]);
+});
+
+async function seedStandaloneDemo(db: PGlite, subject: string) {
+  await db.query(`with email as (
+      insert into public.incoming_emails (gmail_message_id, gmail_thread_id, sender, subject, body, category, received_at)
+      values ('standalone-demo', '', 'Fictional Client <client@example.test>', $1, 'Demo inquiry', 'other', now()) returning id
+    ), draft as (
+      insert into public.draft_versions (email_id, version, recipient, subject, body)
+      select id, 1, 'client@example.test', $1, 'Votre demande a bien été reçue.' from email returning id, email_id
+    )
+    insert into public.delivery_jobs (email_id, draft_version_id, kind)
+    select email_id, id, 'draft_review' from draft`, [subject]);
+}
+
+test('standalone and previously seeded demo approvals send to the owner and queue a receipt', async t => {
+  const { db, workflow, sent, replies, receipts, tap } = await setup(t, [
+    { ...fixture, id: 'old-demo', threadId: testReviewThreadPrefix + '2026-11-23-devis',
+      internetMessageId: '<synthetic@example.test>', subject: '[DÉMO] Legacy reply', body: 'A second demo inquiry' },
+  ], undefined, undefined, 'fr');
+  await seedStandaloneDemo(db, '[DÉMO] Standalone reply');
+  await workflow.runCycle();
+  assert.equal(sent.length, 2);
+  for (const [index, card] of sent.entries()) {
+    assert.equal(await tap(card, 'Approve', 'demo-approval-' + index), 200);
+  }
+  await workflow.runCycle();
+  assert.equal(replies.length, 2);
+  for (const reply of replies) {
+    assert.equal(reply.threadId, undefined);
+    const mime = Buffer.from(reply.raw, 'base64url').toString();
+    assert.match(mime, /\r\nTo: owner@example\.test\r\n/);
+    assert.doesNotMatch(mime, /In-Reply-To:|References:/);
+  }
+  assert.deepEqual(receipts, Array(2).fill('✅ Réponse envoyée à owner@example.test.'));
+  assert.deepEqual((await db.query("select status from public.delivery_jobs where kind = 'email_reply'")).rows,
+    [{ status: 'sent' }, { status: 'sent' }]);
+});
+
+test('an ambiguous Gmail failure queues a warning and is never sent twice', async t => {
+  const { db, workflow, sent, replies, receipts, tap } = await setup(t, [], undefined, new Error('Gmail timed out'));
+  await seedStandaloneDemo(db, '[DÉMO] Timeout');
+  await workflow.runCycle();
+  assert.equal(await tap(sent[0], 'Approve', 'uncertain-approval'), 200);
+  await workflow.runCycle();
+  await workflow.runCycle();
+  assert.equal(replies.length, 1);
+  assert.deepEqual(receipts, ['⚠️ Email delivery could not be confirmed. Check Sent in Gmail before trying again.']);
 });
 
 test('invalid reply address still permits an alert, and an interrupted send is never resent', async t => {

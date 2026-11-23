@@ -99,7 +99,8 @@ export function createBackend(
     if (!(await prefs.preferences()).urgent_sms_alerts_enabled) throw new DeliveryRejected('Urgent SMS disabled by the owner');
     return sms(...args);
   });
-  const workflow = createWorkflow(store, { ...whatsapp, ...gmail, sendUrgentSms, sendUrgentWhatsApp: whatsapp && whatsapp.sendUtility, ...providers }, reportIssue,
+  const workflow = createWorkflow(store, { ...whatsapp, ...gmail, demoRecipient: config.demoRecipientEmail,
+    sendUrgentSms, sendUrgentWhatsApp: whatsapp && whatsapp.sendUtility, ...providers }, reportIssue,
     createDraftingProvider(config.llm, transport), gmailTriage, ownerLanguage);
   let timer: NodeJS.Timeout | undefined;
   let running = false;

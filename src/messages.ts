@@ -34,9 +34,23 @@ export function messages(language: MessageLanguage) {
       const recipient = displayName(draft.recipient, draft.senderLabel);
       const subject = compact(draft.subject);
       if (receipt.startsWith('Sent reply to ')) return pick(
-        `✅ *Email envoyé* à ${recipient} (${subject}).`, `✅ *Email sent* to ${recipient} (${subject}).`);
+        `✅ Réponse envoyée à ${compact(draft.recipient, 160)}.`, `✅ *Email sent* to ${recipient} (${subject}).`);
+      if (receipt === 'Failed to send: unconfirmed') return pick(
+        "⚠️ Impossible de confirmer l’envoi de l’e-mail. Vérifiez les messages envoyés dans Gmail avant de réessayer.",
+        '⚠️ Email delivery could not be confirmed. Check Sent in Gmail before trying again.');
+      const failureReasons = {
+        gmail_disconnected: pick('Gmail est déconnecté.', 'Gmail is disconnected.'),
+        gmail_rejected: pick('Gmail a refusé l’envoi.', 'Gmail rejected the send.'),
+        invalid_email: pick('L’adresse ou le contenu de l’e-mail est invalide.', 'The email address or content is invalid.'),
+        delivery_disabled: pick('L’envoi est désactivé pour ce brouillon.', 'Sending is disabled for this draft.'),
+      };
+      const reason = receipt.startsWith('Failed to send: ') ? receipt.slice('Failed to send: '.length) : '';
+      if (Object.hasOwn(failureReasons, reason)) {
+        return pick("⚠️ Impossible d'envoyer l'e-mail : ", '⚠️ Could not send the email: ') +
+          failureReasons[reason as keyof typeof failureReasons];
+      }
       if (receipt.startsWith('Failed to send')) return pick(
-        `⚠️ *Email non envoyé* à ${recipient} (${subject}). Vérifiez Gmail dans Quick Desk.`,
+        "⚠️ Impossible d'envoyer l'e-mail : Gmail a refusé l’envoi ou la connexion est indisponible.",
         `⚠️ *Email could not be sent* to ${recipient} (${subject}). Check Gmail in Quick Desk.`);
       if (receipt.startsWith('Draft discarded')) return this.discarded;
       return receipt.includes('approved') ? pick('✅ Ce brouillon a déjà été approuvé.', '✅ This draft was already approved.')

@@ -1,12 +1,12 @@
 import type { UtilityNotice } from '../whatsapp/templates.ts';
-import { gmailRawMessage } from '../email/gmail-message.ts';
+import { bareEmail, gmailRawMessage } from '../email/gmail-message.ts';
 import type { SmsDiagnostics } from '../sms/twilio.ts';
 import { DraftProviderError, stubDrafter, type DraftDiagnostic, type DraftingProvider } from '../llm/provider.ts';
 import { deterministicDraftBody, prepareEmail } from './triage.ts';
 import { isActionable, minimumConfidence, type GmailClassifier, type GmailReviser } from '../llm/gmail-intent.ts';
 import { cleanEmailReply, displayName, messages, type MessageLanguage } from '../messages.ts';
 import type {
-  Decision, DeliveryJob, DeliveryKind, DeliveryResult, Draft, IncomingEmail,
+  Decision, DeliveryJob, DeliveryKind, DeliveryResult, Draft, EmailFailureReason, IncomingEmail,
   OwnerEvent, OwnerEventResult, WorkflowStore,
 } from './store.ts';
 
@@ -23,7 +23,8 @@ export interface WorkflowProviders {
   sendReview?(card: ReviewCard, deliveryId: string, notice?: UtilityNotice): Promise<string>;
   sendEditPrompt?(text: string, deliveryId: string): Promise<string>;
   sendReceipt?(text: string, deliveryId: string): Promise<string>;
-  sendReply?(message: { threadId: string; raw: string; internetMessageId?: string }, deliveryId: string): Promise<string>;
+  sendReply?(message: { threadId?: string; raw: string; internetMessageId?: string }, deliveryId: string): Promise<string>;
+  demoRecipient?: string;
   sendUrgentWhatsApp?(text: string, notice: UtilityNotice): Promise<string>;
   sendUrgentSms?(text: string, deliveryId: string, report?: (details: SmsDiagnostics) => void): Promise<string>;
 }
@@ -32,10 +33,19 @@ export type WorkflowIssue =
   | { step: 'inbox' | 'ingest' | 'queue' }
   | { step: 'gmail_triage'; reason: 'skipped_non_client' | 'skipped_classifier' }
   | ({ step: 'drafting'; provider: DraftingProvider['name'] } & Partial<DraftDiagnostic>)
-  | ({ step: 'delivery'; kind: DeliveryKind; id: string; status: 'failed' | 'unknown' } & Partial<SmsDiagnostics>);
+  | ({ step: 'delivery'; kind: DeliveryKind; id: string; status: 'failed' | 'unknown'; reason?: EmailFailureReason } & Partial<SmsDiagnostics>);
 
 // Use this only when the provider definitively did not accept the request.
 export class DeliveryRejected extends Error {}
+
+export class EmailDeliveryRejected extends DeliveryRejected {
+  readonly reason: EmailFailureReason;
+
+  constructor(reason: EmailFailureReason) {
+    super(reason);
+    this.reason = reason;
+  }
+}
 
 const actions: Decision[] = ['approve', 'edit', 'reject'];
 function urgentReason(inquiry: NonNullable<Extract<DeliveryJob, { kind: 'urgent_sms' }>['inquiry']>, french: boolean) {
@@ -47,7 +57,11 @@ function urgentReason(inquiry: NonNullable<Extract<DeliveryJob, { kind: 'urgent_
 }
 export const testReviewThreadPrefix = 'greenline-review-test-';
 
-function reviewCard(draft: Draft, copy: ReturnType<typeof messages>): ReviewCard {
+function demoEmail(job: Pick<DeliveryJob, 'threadId'>) {
+  return job.threadId?.startsWith(testReviewThreadPrefix) && /-(?:devis|urgence)$/.test(job.threadId);
+}
+
+export function reviewCard(draft: Draft, copy: ReturnType<typeof messages>): ReviewCard {
   return {
     text: copy.email(draft),
     buttons: actions.map(action => ({
@@ -70,6 +84,13 @@ export function createWorkflow(
   ownerLanguage: MessageLanguage = 'en',
 ) {
   const copy = messages(ownerLanguage);
+  function deliveryRecipient(job: Pick<DeliveryJob, 'threadId'> & { draft: Draft }) {
+    const recipient = bareEmail(job.draft.recipient);
+    if ((demoEmail(job) || !job.threadId?.trim()) && recipient.endsWith('@example.test')) {
+      return bareEmail(providers.demoRecipient || providers.mailboxAddress || '');
+    }
+    return job.draft.recipient;
+  }
   async function ingest(input: IncomingEmail) {
     const prepared = prepareEmail(input);
     const { email, language } = prepared;
@@ -142,7 +163,12 @@ export function createWorkflow(
   async function deliver(job: DeliveryJob, reportSms: (details: SmsDiagnostics) => void): Promise<string> {
     if (job.kind === 'owner_receipt') {
       if (!providers.sendReceipt) throw new DeliveryRejected('WhatsApp receipt provider is disabled');
-      return providers.sendReceipt(copy.emailReceipt(job.receiptText, job.draft), job.id);
+      const isDemoReply = demoEmail(job) || !job.threadId?.trim();
+      let draft = job.draft;
+      if (isDemoReply && job.receiptText.startsWith('Sent reply to ')) {
+        draft = { ...draft, recipient: deliveryRecipient(job), senderLabel: null };
+      }
+      return providers.sendReceipt(copy.emailReceipt(job.receiptText, draft), job.id);
     }
     if (job.kind === 'edit_prompt') {
       if (!providers.sendEditPrompt) throw new DeliveryRejected('WhatsApp edit prompt provider is disabled');
@@ -177,22 +203,24 @@ export function createWorkflow(
           draft.summary || draft.subject],
       });
     }
-    if (job.threadId.startsWith(testReviewThreadPrefix) || !providers.sendReply || !providers.mailboxAddress) {
-      throw new DeliveryRejected('Client email delivery is disabled for this job');
+    if ((job.threadId?.startsWith(testReviewThreadPrefix) && !demoEmail(job)) || !providers.sendReply || !providers.mailboxAddress) {
+      throw new EmailDeliveryRejected('delivery_disabled');
     }
 
+    const threadId = demoEmail(job) || !job.internetMessageId ? undefined : job.threadId?.trim() || undefined;
+    const internetMessageId = threadId ? job.internetMessageId ?? undefined : undefined;
     let raw: string;
     try {
       raw = gmailRawMessage(providers.mailboxAddress, {
-        to: job.draft.recipient,
+        to: deliveryRecipient(job),
         subject: job.draft.subject,
         text: cleanEmailReply(job.draft.body),
-        headers: job.internetMessageId ? { 'In-Reply-To': job.internetMessageId, References: job.internetMessageId } : undefined,
+        headers: internetMessageId ? { 'In-Reply-To': internetMessageId, References: internetMessageId } : undefined,
       }, job.id, new Date(job.startedAt));
     } catch {
-      throw new DeliveryRejected('Cannot format approved email');
+      throw new EmailDeliveryRejected('invalid_email');
     }
-    return providers.sendReply({ threadId: job.threadId, raw, internetMessageId: job.internetMessageId ?? undefined }, job.id);
+    return providers.sendReply({ threadId, raw, internetMessageId }, job.id);
   }
 
   async function drainQueue(limit = 50) {
@@ -209,12 +237,15 @@ export function createWorkflow(
         const providerId = await deliver(job, details => { smsDiagnostics = details; });
         result = providerId?.trim() ? { status: 'sent', providerId } : { status: 'unknown' };
       } catch (error) {
-        result = { status: error instanceof DeliveryRejected ? 'failed' : 'unknown' };
+        result = error instanceof DeliveryRejected
+          ? { status: 'failed', reason: error instanceof EmailDeliveryRejected ? error.reason : undefined }
+          : { status: 'unknown' };
       }
 
       const recorded = await store.finishDelivery(job.id, result);
       if (result.status !== 'sent' || !recorded) {
-        reportIssue({ step: 'delivery', id: job.id, kind: job.kind, status: recorded && result.status === 'failed' ? 'failed' : 'unknown', ...smsDiagnostics });
+        reportIssue({ step: 'delivery', id: job.id, kind: job.kind, status: recorded && result.status === 'failed' ? 'failed' : 'unknown',
+          ...(result.status === 'failed' && result.reason ? { reason: result.reason } : {}), ...smsDiagnostics });
       }
     }
   }

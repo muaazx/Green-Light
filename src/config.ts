@@ -111,6 +111,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     },
     port,
     gmail,
+    demoRecipientEmail: env.DEMO_RECIPIENT_EMAIL?.trim(),
     appBaseUrl,
     assistantGemini: loadGeminiConfig(env),
     gmailGemini: gmail ? loadGeminiConfig(env) : undefined,

@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import type { SupabaseConfig } from '../supabase.ts';
-import { DeliveryRejected, type WorkflowProviders } from '../workflow/workflow.ts';
+import { EmailDeliveryRejected, type WorkflowProviders } from '../workflow/workflow.ts';
 import { bareEmail } from './gmail-message.ts';
 import { googleTokens, type GmailConnection, type GmailConnections, type GoogleConfig } from './google-oauth.ts';
 
@@ -189,7 +189,7 @@ export function createGmailProvider(config: GoogleConfig, db: GmailPollDatabase,
     }
     if (!response.ok) {
       if (path === 'messages/send' && [400, 401, 403, 404, 429].includes(response.status)) {
-        throw new DeliveryRejected('Gmail rejected the reply');
+        throw new EmailDeliveryRejected('gmail_rejected');
       }
       throw new Error('Gmail API request failed');
     }
@@ -305,10 +305,10 @@ export function createGmailProvider(config: GoogleConfig, db: GmailPollDatabase,
       if (connected) await markRead(id, connected);
     },
     async sendReply({ threadId, raw, internetMessageId }) {
-      if (!internetMessageId) throw new DeliveryRejected('Gmail reply requires an original Message-ID');
+      if (threadId && !internetMessageId) throw new EmailDeliveryRejected('invalid_email');
       const connected = await connection();
-      if (!connected) throw new DeliveryRejected('Gmail is disconnected');
-      const sent = await call('messages/send', connected, { threadId, raw });
+      if (!connected) throw new EmailDeliveryRejected('gmail_disconnected');
+      const sent = await call('messages/send', connected, threadId ? { threadId, raw } : { raw });
       if (typeof sent.id !== 'string' || !sent.id) throw new Error('Gmail response omitted the sent message ID');
       return sent.id;
     },

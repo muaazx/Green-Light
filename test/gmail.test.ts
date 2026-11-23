@@ -173,6 +173,7 @@ test('threaded reply sends matching Gmail thread and preserves French UTF-8', as
   assert.ok(headers.includes('References: ' + id));
   assert.ok(headers.includes('Subject: =?UTF-8?B?' + Buffer.from('Re: Réparation').toString('base64') + '?='));
   assert.equal(Buffer.from(body, 'base64').toString(), 'Merci pour les précisions.');
+  const sends: unknown[] = [];
   const provider = createGmailProvider(config, {
     connections: {
       async read() { return { email: config.email, accessToken: 'expired', refreshToken: 'saved-refresh', expiresAt: '2000-01-01', sealed: 'prior', connectedAt: '2026-11-21T10:00:00Z' }; },
@@ -193,8 +194,13 @@ test('threaded reply sends matching Gmail thread and preserves French UTF-8', as
     }
     assert.equal(String(url), 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send');
     assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer renewed');
-    assert.deepEqual(JSON.parse(String(init?.body)), { raw, threadId: 'thread' });
+    sends.push(JSON.parse(String(init?.body)));
     return Response.json({ id: 'sent-id' });
   });
   assert.equal(await provider.sendReply!({ threadId: 'thread', raw, internetMessageId: id }, 'job'), 'sent-id');
+  const standalone = gmailRawMessage(config.email, {
+    to: config.email, subject: '[DÉMO] Réparation', text: 'Merci pour les précisions.',
+  }, 'standalone-test', new Date('2026-11-21'));
+  assert.equal(await provider.sendReply!({ raw: standalone }, 'standalone-job'), 'sent-id');
+  assert.deepEqual(sends, [{ raw, threadId: 'thread' }, { raw: standalone }]);
 });

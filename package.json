@@ -10,13 +10,15 @@
     "start": "node --env-file-if-exists=.env src/server.ts",
     "test": "node --test",
     "whatsapp:probe": "node --env-file-if-exists=.env src/whatsapp/probe.ts",
-    "whatsapp:review": "node --env-file-if-exists=.env src/whatsapp/queue-review.ts"
+    "whatsapp:review": "node --env-file-if-exists=.env src/whatsapp/queue-review.ts",
+    "demo:sequence": "node --env-file-if-exists=.env scripts/run-demo-sequence.ts"
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.5.17",
     "@types/express": "5.0.6"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.119.2",
     "express": "5.2.1"
   }
 }

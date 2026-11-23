@@ -159,7 +159,14 @@ test('dashboard Gmail and Calendar controls and signed agenda commands work behi
   const icon = await get('/assets/quickdesk-mark.svg');
   assert.equal(icon.headers.get('content-type'), 'image/svg+xml');
   assert.match(await icon.text(), /aria-label="Quick Desk"/);
-  const signIn = await (await get('/login')).text();
+  const loginResponse = await get('/login');
+  const signIn = await loginResponse.text();
+  assert.match(signIn, /Your smart AI helper on WhatsApp/);
+  assert.match(signIn, /Checks your emails, spots urgent jobs, and plans your day/);
+  assert.match(signIn, /aria-label="Show password" aria-controls="password"/);
+  assert.equal([...signIn.matchAll(/<li aria-label="(?:Gmail|WhatsApp|Google Calendar|LinkedIn)"/g)].length, 4);
+  const loginNonce = /<script nonce="([^"]+)">/.exec(signIn)?.[1];
+  assert.ok(loginNonce && loginResponse.headers.get('content-security-policy')?.includes(`script-src 'nonce-${loginNonce}'`));
   assert.match(signIn, /href="\/privacy".*href="\/terms"/s);
   assert.match(await (await get('/privacy')).text(), /privacy@greenline.app/);
   const wrong = await post('/login', { password: 'wrong' });
@@ -178,6 +185,9 @@ test('dashboard Gmail and Calendar controls and signed agenda commands work behi
   assert.equal((await get('/dashboard', session + 'x')).headers.get('location'), '/login');
   assert.equal((await get('/connect', session)).headers.get('location'), '/dashboard');
   const disconnected = await (await get('/dashboard', session)).text();
+  assert.match(disconnected, /YOUR SMART AI ASSISTANT/);
+  assert.match(disconnected, /Quick Desk reads your emails, writes replies, and reminds you about jobs/);
+  assert.match(disconnected, /● AI Helper Active/);
   for (const html of [signIn, disconnected, await (await get('/privacy')).text(), await (await get('/terms')).text()]) {
     assert.match(html, /<title>[^<]+[|] Quick Desk<[/]title>/);
     assert.match(html, /rel="icon" href="[/]assets[/]quickdesk-mark.svg"/);

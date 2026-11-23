@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import express, { type ErrorRequestHandler, type Request } from 'express';
+import express, { type ErrorRequestHandler, type Request, type Response } from 'express';
 import type { loadConfig } from '../config.ts';
 import type { createGoogleOAuth, GmailConnections } from '../email/google-oauth.ts';
 import { supabaseReady } from '../supabase.ts';
@@ -63,6 +63,12 @@ export function createDashboard(
     next();
   });
   const form = express.urlencoded({ extended: false, limit: '4kb' });
+  function sendLogin(res: Response, status: number, error?: string) {
+    const nonce = randomBytes(18).toString('base64');
+    const policy = res.get('Content-Security-Policy');
+    res.set('Content-Security-Policy', `${policy}; script-src 'nonce-${nonce}'`);
+    return res.status(status).send(loginPage(nonce, error));
+  }
   app.get(['/privacy', '/terms'], async (req, res) => {
     let email = config.legal.email;
     if (!email && connections) {
@@ -77,14 +83,14 @@ export function createDashboard(
   });
   app.get('/login', (req, res) => {
     if (session(req)) return res.redirect('/dashboard');
-    return res.status(password ? 200 : 503).send(loginPage(password ? undefined : 'Dashboard login is not configured.'));
+    return sendLogin(res, password ? 200 : 503, password ? undefined : 'Dashboard login is not configured.');
   });
   app.post('/login', form, (req, res) => {
-    if (!sameOrigin(req)) return res.status(403).send(loginPage('Open the Quick Desk sign-in page and try again.'));
+    if (!sameOrigin(req)) return sendLogin(res, 403, 'Open the Quick Desk sign-in page and try again.');
     const submitted = typeof req.body?.password === 'string' ? req.body.password.trim() : undefined;
-    if (!password) return res.status(503).send(loginPage('Dashboard login is not configured.'));
+    if (!password) return sendLogin(res, 503, 'Dashboard login is not configured.');
     if (typeof submitted !== 'string' || !equal(sign('password', submitted), sign('password', password))) {
-      return res.status(401).send(loginPage('The password was incorrect.'));
+      return sendLogin(res, 401, 'The password was incorrect.');
     }
     const payload = `${Date.now() + lifespan}.${randomBytes(24).toString('base64url')}`;
     res.cookie(sessionCookie, payload + '.' + sign('session', payload), { ...cookieOptions(req), maxAge: lifespan });

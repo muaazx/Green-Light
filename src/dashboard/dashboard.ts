@@ -7,10 +7,19 @@ import { normalizePhone, type recipientStore } from '../recipients.ts';
 import { LinkedInOAuthError, type linkedinOAuth } from '../linkedin/oauth.ts';
 import { AlertStorageError, type alertStorage } from '../alerts.ts';
 import { dashboardPage, legalPage, loginPage } from './views.ts';
+import { dashboardText, isLanguage, isTheme, type Appearance, type DashboardText } from './preferences.ts';
 
 export type DashboardConnections = Pick<GmailConnections, 'read'> & { remove(calendar?: boolean): Promise<string | null> };
 const sessionCookie = 'greenline_admin';
+const languageCookie = 'quickdesk_language';
+const themeCookie = 'quickdesk_theme';
 const lifespan = 8 * 60 * 60 * 1000;
+const preferenceLifespan = 365 * 24 * 60 * 60 * 1000;
+
+function readCookie(req: Request, name: string) {
+  const prefix = name + '=';
+  return req.headers.cookie?.split(/;\s*/).find(value => value.startsWith(prefix))?.slice(prefix.length);
+}
 
 function equal(left: string, right: string) {
   const a = Buffer.from(left);
@@ -50,24 +59,49 @@ export function createDashboard(
   }
 
   function session(req: Request) {
-    const cookie = (req.headers.cookie ?? '').split(/;\s*/).find(value => value.startsWith(sessionCookie + '='));
-    const [expires, nonce, signature, extra] = cookie?.slice(sessionCookie.length + 1).split('.') ?? [];
+    const [expires, nonce, signature, extra] = readCookie(req, sessionCookie)?.split('.') ?? [];
     if (!password || !expires || !nonce || !signature || extra !== undefined || !(Number(expires) > Date.now())) return;
     const payload = expires + '.' + nonce;
     if (equal(signature, sign('session', payload))) return payload;
   }
 
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
     res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'same-origin', 'X-Content-Type-Options': 'nosniff' });
     res.set('Content-Security-Policy', "default-src 'none'; img-src 'self'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+    const storedLanguage = readCookie(req, languageCookie);
+    const storedTheme = readCookie(req, themeCookie);
+    const legal = req.path === '/privacy' || req.path === '/terms';
+    const appearance: Appearance = {
+      language: isLanguage(storedLanguage) ? storedLanguage : legal ? 'fr' : 'en',
+      theme: isTheme(storedTheme) ? storedTheme : 'light',
+    };
+    const { lang, theme } = req.query;
+    if (legal && isLanguage(lang)) appearance.language = lang;
+    if (req.method === 'GET' && (req.path === '/login' || req.path === '/dashboard')) {
+      const options = { ...cookieOptions(req), maxAge: preferenceLifespan };
+      if (isLanguage(lang)) {
+        res.cookie(languageCookie, lang, options);
+        appearance.language = lang;
+      }
+      if (isTheme(theme)) {
+        res.cookie(themeCookie, theme, options);
+        appearance.theme = theme;
+      }
+    }
+    res.locals.appearance = appearance;
+    res.set('Content-Language', appearance.language);
     next();
   });
   const form = express.urlencoded({ extended: false, limit: '4kb' });
-  function sendLogin(res: Response, status: number, error?: string) {
+  function sendLogin(res: Response, status: number, error?: DashboardText) {
     const nonce = randomBytes(18).toString('base64');
     const policy = res.get('Content-Security-Policy');
     res.set('Content-Security-Policy', `${policy}; script-src 'nonce-${nonce}'`);
-    return res.status(status).send(loginPage(nonce, error));
+    return res.status(status).send(loginPage(nonce, res.locals.appearance, error));
+  }
+  function sendError(res: Response, status: number, message: DashboardText) {
+    const { language }: Appearance = res.locals.appearance;
+    return res.status(status).type('text').send(dashboardText(language)(message));
   }
   app.get(['/privacy', '/terms'], async (req, res) => {
     let email = config.legal.email;
@@ -75,9 +109,7 @@ export function createDashboard(
       const connection = await connections.read().catch(() => null);
       if (connection?.gmailEnabled !== false) email = connection?.email;
     }
-    const language = req.query.lang === 'en' ? 'en' : 'fr';
-    res.set('Content-Language', language);
-    res.send(legalPage(req.path === '/terms' ? 'terms' : 'privacy', language, !!session(req), {
+    res.send(legalPage(req.path === '/terms' ? 'terms' : 'privacy', res.locals.appearance, !!session(req), {
       ...config.legal, email: email || 'privacy@greenline.app',
     }));
   });
@@ -122,6 +154,7 @@ export function createDashboard(
       phones, canManagePhones: !!recipients && phones !== null,
       linkedinProfile, canConnectLinkedin: !!linkedin,
       alertPreferences,
+      appearance: res.locals.appearance,
     }));
   });
   app.get('/oauth/google/calendar/start', async (req, res) => {
@@ -150,8 +183,8 @@ export function createDashboard(
     return res.redirect(302, linkedin.authorize(state));
   });
   app.get(linkedinCookiePath, async (req, res) => {
-    const cookie = (req.headers.cookie ?? '').split(/;\s*/).find(part => part.startsWith(linkedinCookie + '='));
-    const [state, issued, signature, extra] = cookie?.slice(linkedinCookie.length + 1).split('.') ?? [];
+    const cookie = readCookie(req, linkedinCookie);
+    const [state, issued, signature, extra] = cookie?.split('.') ?? [];
     const age = Date.now() - Number(issued);
     const { code, state: returned, error } = req.query;
     const options = linkedOptions(req);
@@ -191,7 +224,7 @@ export function createDashboard(
 
   app.use(form, (req, res, next) => {
     if (req.method === 'POST' && (!sameOrigin(req) || typeof req.body?.csrf !== 'string' || !equal(req.body.csrf, res.locals.csrf))) {
-      return res.sendStatus(403);
+      return sendError(res, 403, 'This request could not be authorized. Reload the page and try again.');
     }
     next();
   });
@@ -286,9 +319,12 @@ export function createDashboard(
     }
     return res.redirect(303, '/dashboard?disconnected=' + (calendar ? 'calendar' : 'google'));
   });
-  const handleError: ErrorRequestHandler = (error, _req, res, next) => {
+  const handleError: ErrorRequestHandler = (error, req, res, next) => {
     if (res.headersSent) return next(error);
-    res.sendStatus(error.status === 413 ? 413 : error.status === 400 ? 400 : 500);
+    const status = error.status === 413 ? 413 : error.status === 400 ? 400 : 500;
+    const message = status === 413 ? 'The submitted form was too large.'
+      : status === 400 ? 'The submitted form could not be read.' : 'Something went wrong. Try again.';
+    return req.path === '/login' ? sendLogin(res, status, message) : sendError(res, status, message);
   };
   app.use(handleError);
   return app;
